@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Facturador de Tickets — Mis compras</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="topbar" class="oculto">
+  <div class="marca">🧾 Facturador de Tickets</div>
+  <nav>
+    <button data-vista="tickets" class="navbtn activo">Tickets</button>
+    <button data-vista="cola" class="navbtn">Cola de facturación</button>
+    <button data-vista="perfiles" class="navbtn">Perfiles fiscales</button>
+    <button data-vista="catalogo" class="navbtn">Comercios</button>
+    <button id="btn-salir" class="navbtn salir">Salir</button>
+  </nav>
+</header>
+
+<!-- Acceso -->
+<section id="vista-acceso" class="card acceso">
+  <h1>🧾 Facturador de Tickets</h1>
+  <p id="acceso-texto">Cargando…</p>
+  <form id="form-acceso">
+    <label>Contraseña de administrador
+      <input type="password" id="acceso-pass" autocomplete="current-password" required>
+    </label>
+    <label id="acceso-pass2-wrap" class="oculto">Repite la contraseña
+      <input type="password" id="acceso-pass2" autocomplete="new-password">
+    </label>
+    <button type="submit" id="acceso-btn" class="primario">Entrar</button>
+    <p class="error" id="acceso-error"></p>
+  </form>
+</section>
+
+<!-- Tickets -->
+<main id="vista-tickets" class="oculto">
+  <div class="fila controles">
+    <label>Mes <input type="month" id="mes"></label>
+    <button id="btn-nuevo" class="primario">+ Nuevo ticket</button>
+    <a id="btn-export" class="boton" href="#" download>⬇ Exportar CSV del mes</a>
+  </div>
+  <div class="resumen" id="resumen"></div>
+  <div id="lista-tickets"></div>
+</main>
+
+<!-- Cola de facturación automática -->
+<main id="vista-cola" class="oculto">
+  <div class="card">
+    <h2>Cola de facturación automática</h2>
+    <p class="nota">Flujo normal: tomas la foto del ticket y entra aquí, <b>en cola</b>. El motor automático lo procesa contra el portal oficial del comercio. Si un portal pide captcha o falla, el ticket queda <b>bloqueado</b> y ahí sí puedes facturarlo a mano con el botón de respaldo.</p>
+  </div>
+  <div id="lista-cola"></div>
+</main>
+
+<!-- Perfiles -->
+<main id="vista-perfiles" class="oculto">
+  <div class="card">
+    <h2>Perfiles fiscales</h2>
+    <p class="nota">Tus empresas/personas a las que se factura. La app nunca trae datos precargados: captúralos tú.</p>
+    <form id="form-perfil">
+      <input type="hidden" id="perfil-id">
+      <label>Nombre / razón social <input id="perfil-nombre" required></label>
+      <label>RFC <input id="perfil-rfc" required maxlength="13" style="text-transform:uppercase"></label>
+      <label>Código postal fiscal <input id="perfil-cp" maxlength="5" inputmode="numeric"></label>
+      <label>Régimen fiscal <input id="perfil-regimen" placeholder="Ej. 601 – General de Ley Personas Morales"></label>
+      <label>Uso de CFDI <input id="perfil-uso" placeholder="Ej. G03 – Gastos en general"></label>
+      <button type="submit" class="primario">Guardar perfil</button>
+      <button type="button" id="perfil-cancelar" class="oculto">Cancelar edición</button>
+    </form>
+  </div>
+  <div id="lista-perfiles"></div>
+</main>
+
+<!-- Catálogo -->
+<main id="vista-catalogo" class="oculto">
+  <div class="card">
+    <h2>Comercios y sus portales oficiales</h2>
+    <p class="nota">La factura la emite el comercio en su portal oficial (gratis). Los marcados «por confirmar» no tienen URL verificada todavía: puedes capturar la correcta aquí.</p>
+  </div>
+  <div id="lista-comercios"></div>
+</main>
+
+<!-- Modal: nuevo ticket -->
+<div id="modal-ticket" class="modal oculto">
+  <div class="modal-caja">
+    <h2>Nuevo ticket</h2>
+    <form id="form-ticket">
+      <label>Comercio
+        <select id="ticket-comercio"></select>
+      </label>
+      <label id="ticket-otro-wrap" class="oculto">Nombre del comercio <input id="ticket-otro"></label>
+      <label>Foto del ticket <input type="file" id="ticket-foto" accept="image/*"></label>
+      <p class="nota" id="ocr-aviso"></p>
+      <label>Folio / número de ticket <input id="ticket-folio"></label>
+      <label>Fecha de compra <input type="date" id="ticket-fecha" required></label>
+      <label>Monto total <input type="number" id="ticket-monto" step="0.01" min="0" required></label>
+      <label>Perfil fiscal
+        <select id="ticket-perfil"></select>
+      </label>
+      <label>Notas <input id="ticket-notas"></label>
+      <p class="nota">Al guardar, el ticket entra automáticamente a la <b>cola de facturación</b>. No tienes que entrar a ningún portal.</p>
+      <div class="fila">
+        <button type="submit" class="primario">Guardar ticket</button>
+        <button type="button" class="cerrar-modal">Cancelar</button>
+      </div>
+      <p class="error" id="ticket-error"></p>
+    </form>
+  </div>
+</div>
+
+<!-- Modal: facturar -->
+<div id="modal-facturar" class="modal oculto">
+  <div class="modal-caja">
+    <h2>Facturar a mano (respaldo)</h2>
+    <p class="nota">Este es el camino manual, solo para tickets <b>bloqueados</b>. El flujo normal es automático desde la cola.</p>
+    <div id="facturar-contenido"></div>
+    <div class="fila">
+      <button type="button" class="cerrar-modal">Cerrar</button>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
