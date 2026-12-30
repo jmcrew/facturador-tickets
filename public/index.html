@@ -53,7 +53,7 @@
 <main id="vista-cola" class="oculto">
   <div class="card">
     <h2>Cola de facturación automática</h2>
-    <p class="nota">Flujo normal: tomas la foto del ticket y entra aquí, <b>en cola</b>. El motor automático lo procesa contra el portal oficial del comercio. Si un portal pide captcha o falla, el ticket queda <b>bloqueado</b> y ahí sí puedes facturarlo a mano con el botón de respaldo.</p>
+    <p class="nota">Flujo normal: tomas la foto del ticket y entra aquí, <b>en cola</b>, con la marca «Leyendo ticket…». Mole lee los datos de la foto (comercio, folio, fecha y monto) y luego el motor automático lo procesa contra el portal oficial del comercio. Si un portal pide captcha o falla, el ticket queda <b>bloqueado</b> y ahí sí puedes facturarlo a mano con el botón de respaldo.</p>
   </div>
   <div id="lista-cola"></div>
 </main>
@@ -111,25 +111,19 @@
   <div id="lista-usuarios"></div>
 </main>
 
-<!-- Modal: nuevo ticket -->
+<!-- Modal: nuevo ticket (SOLO la foto) -->
 <div id="modal-ticket" class="modal oculto">
   <div class="modal-caja">
     <h2>Nuevo ticket</h2>
+    <p class="nota">Solo sube la <b>foto del ticket</b>. Mole lee los datos (comercio, folio, fecha y monto) y lo factura; tú no capturas nada.</p>
     <form id="form-ticket">
-      <label>Comercio
-        <select id="ticket-comercio"></select>
-      </label>
-      <label id="ticket-otro-wrap" class="oculto">Nombre del comercio <input id="ticket-otro"></label>
-      <label>Foto del ticket <input type="file" id="ticket-foto" accept="image/*"></label>
-      <p class="nota" id="ocr-aviso"></p>
-      <label>Folio / número de ticket <input id="ticket-folio"></label>
-      <label>Fecha de compra <input type="date" id="ticket-fecha" required></label>
-      <label>Monto total <input type="number" id="ticket-monto" step="0.01" min="0" required></label>
-      <label>Perfil fiscal
+      <label>Foto del ticket <input type="file" id="ticket-foto" accept="image/*" required></label>
+      <img id="ticket-foto-preview" class="foto-ticket oculto" alt="Vista previa de la foto del ticket">
+      <label>Perfil fiscal (opcional)
         <select id="ticket-perfil"></select>
       </label>
-      <label>Notas <input id="ticket-notas"></label>
-      <p class="nota">Al guardar, el ticket entra automáticamente a la <b>cola de facturación</b>. No tienes que entrar a ningún portal.</p>
+      <label>Nota (opcional) <input id="ticket-notas"></label>
+      <p class="nota">Al guardar, el ticket entra automáticamente a la <b>cola de facturación</b> con la marca «Leyendo ticket…» y de ahí se procesa solo.</p>
       <div class="fila">
         <button type="submit" class="primario">Guardar ticket</button>
         <button type="button" class="cerrar-modal">Cancelar</button>

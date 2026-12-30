@@ -53,4 +53,5 @@ button:hover, .boton:hover { filter: brightness(.97); }
 .modal { position: fixed; inset: 0; background: rgba(61,43,48,.45); display: flex; align-items: flex-start; justify-content: center; overflow-y: auto; padding: 20px 10px; z-index: 10; }
 .modal-caja { background: #fff; border-radius: 14px; padding: 18px; width: 100%; max-width: 520px; }
 .foto-ticket { max-width: 100%; border-radius: 10px; border: 1px solid var(--borde); }
+.foto-tarjeta { display: block; max-height: 220px; width: auto; max-width: 100%; margin: 10px 0; }
 .acciones { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }

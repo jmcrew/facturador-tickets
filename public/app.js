@@ -96,7 +96,8 @@ async function cargarTickets() {
     <div class="card"><div class="grande">${resumen.vencidos}</div>Vencidos</div>
     <div class="card"><div class="grande">${resumen.en_cola || 0}</div>En cola automática</div>
     <div class="card"><div class="grande">${resumen.bloqueados || 0}</div>Bloqueados (a mano)</div>`;
-  $('lista-tickets').innerHTML = tickets.length ? tickets.map(tarjetaTicket).join('') : '<div class="card">Sin tickets en este mes. Agrega el primero con «+ Nuevo ticket».</div>';
+  $('lista-tickets').innerHTML = tickets.length ? tickets.map(tarjetaTicket).join('') : '<div class="card">Sin tickets en este mes. Agrega el primero con «+ Nuevo ticket» (solo la foto). Los tickets recién subidos aparecen en la <b>Cola de facturación</b> mientras se leen sus datos.</div>';
+  cargarFotosMini();
   document.querySelectorAll('[data-facturar]').forEach((b) => b.addEventListener('click', () => abrirFacturar(tickets.find((t) => t.id == b.dataset.facturar))));
   document.querySelectorAll('[data-estatus]').forEach((s) => s.addEventListener('change', async () => {
     await api('/api/tickets/' + s.dataset.estatus, { method: 'PATCH', body: JSON.stringify({ estatus: s.value }) });
@@ -110,17 +111,25 @@ async function cargarTickets() {
 }
 function tarjetaTicket(t) {
   const perfil = perfiles.find((p) => p.id === t.perfil_id);
+  const leyendo = t.datos_estado === 'pendiente_lectura';
   const clases = ['ticket', t.estatus === 'facturado' ? 'facturado' : '', t.por_vencer ? 'por-vencer' : '', (t.estatus === 'vencido' || t.vencido_plazo) ? 'vencido' : ''].join(' ');
+  // La fecha límite SOLO se muestra cuando ya hay fecha de compra y comercio
+  // con plazo (fecha_limite viene null en cualquier otro caso).
   const limite = t.fecha_limite
     ? `<div class="dato"><span>Fecha límite</span><b>${t.fecha_limite}${t.dias_restantes !== null ? ` (${t.dias_restantes >= 0 ? 'faltan ' + t.dias_restantes : 'venció hace ' + (-t.dias_restantes)} días)` : ''}</b></div>`
-    : '<div class="dato"><span>Fecha límite</span><b>sin plazo publicado</b></div>';
+    : (leyendo ? '' : '<div class="dato"><span>Fecha límite</span><b>sin plazo publicado</b></div>');
   return `<div class="card ${clases}">
     <div class="fila" style="justify-content:space-between;align-items:center">
-      <strong>${esc(t.comercio_nombre)}</strong>
-      <span class="chip ${esc(t.estatus)}">${esc(t.estatus.replace('_', ' '))}</span>
+      <strong>${t.comercio_nombre ? esc(t.comercio_nombre) : '🧾 Ticket por leer'}</strong>
+      <span>
+        ${leyendo ? '<span class="chip procesando">📖 Leyendo ticket…</span> ' : ''}
+        <span class="chip ${esc(t.estatus)}">${esc(t.estatus.replace('_', ' '))}</span>
+      </span>
     </div>
-    <div class="dato"><span>Monto</span><b>${dinero(t.monto)}</b></div>
-    <div class="dato"><span>Fecha de compra</span><b>${esc(t.fecha_compra)}</b></div>
+    ${t.foto_path ? `<img class="foto-ticket foto-tarjeta" data-foto="${t.id}" alt="Foto del ticket">` : ''}
+    ${leyendo ? '<div class="aviso-caja">📖 Mole está leyendo los datos de la foto (comercio, folio, fecha y monto). Tú no tienes que capturar nada.</div>' : ''}
+    ${t.monto !== null && t.monto !== undefined ? `<div class="dato"><span>Monto</span><b>${dinero(t.monto)}</b></div>` : ''}
+    ${t.fecha_compra ? `<div class="dato"><span>Fecha de compra</span><b>${esc(t.fecha_compra)}</b></div>` : ''}
     ${t.folio ? `<div class="dato"><span>Folio</span><b>${esc(t.folio)}</b></div>` : ''}
     ${limite}
     ${perfil ? `<div class="dato"><span>Perfil fiscal</span><b>${esc(perfil.nombre)} (${esc(perfil.rfc)})</b></div>` : ''}
@@ -150,6 +159,16 @@ async function descargar(id, tipo) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = `ticket-${id}-${tipo}`; a.target = '_blank'; a.click();
 }
+// Carga las fotos de las tarjetas (van con token, no se pueden poner como
+// src directo): cada <img data-foto="id"> recibe su imagen.
+function cargarFotosMini() {
+  document.querySelectorAll('img[data-foto]').forEach((img) => {
+    fetch(`/api/tickets/${img.dataset.foto}/archivo/foto`, { headers: { Authorization: 'Bearer ' + token } })
+      .then((r) => (r.ok ? r.blob() : null))
+      .then((b) => { if (b) img.src = URL.createObjectURL(b); })
+      .catch(() => {});
+  });
+}
 
 // ------------------------- cola de facturación -----------------------------
 async function cargarCola() {
@@ -165,6 +184,7 @@ async function cargarCola() {
     if (!items.length) return '';
     return `<h3 style="color:var(--rosa)">${titulo} (${items.length})</h3>` + items.map(tarjetaTicket).join('');
   }).join('') || '<div class="card">La cola está vacía. Los tickets nuevos entran aquí automáticamente.</div>';
+  cargarFotosMini();
   document.querySelectorAll('#lista-cola [data-facturar]').forEach((b) => b.addEventListener('click', () => abrirFacturar(cola.find((t) => t.id == b.dataset.facturar))));
   document.querySelectorAll('#lista-cola [data-estatus]').forEach((s) => s.addEventListener('change', async () => {
     await api('/api/tickets/' + s.dataset.estatus, { method: 'PATCH', body: JSON.stringify({ estatus: s.value }) });
@@ -178,49 +198,40 @@ async function cargarCola() {
 }
 
 // ---------------------------- nuevo ticket ---------------------------------
-$('btn-nuevo').addEventListener('click', async () => {
+// SOLO la foto (corrección de Jan): comercio, folio, fecha y monto los lee
+// Mole después; aquí no se captura nada de eso.
+$('btn-nuevo').addEventListener('click', () => {
   fotoBase64 = null;
   $('ticket-error').textContent = '';
   $('form-ticket').reset();
-  $('ticket-fecha').value = new Date().toISOString().slice(0, 10);
-  $('ticket-comercio').innerHTML = comercios.map((c) => `<option value="${c.id}">${esc(c.nombre)}</option>`).join('') + '<option value="">Otro comercio…</option>';
-  $('ticket-perfil').innerHTML = '<option value="">— Sin perfil —</option>' + perfiles.map((p) => `<option value="${p.id}">${esc(p.nombre)} (${esc(p.rfc)})</option>`).join('');
-  $('ticket-otro-wrap').classList.add('oculto');
-  try { const o = await api('/api/ocr/estado'); $('ocr-aviso').textContent = o.disponible ? 'OCR activo: al elegir la foto intentaré leer monto y fecha (revísalos antes de guardar).' : 'OCR no disponible en este servidor: captura los datos a mano; la foto queda guardada como evidencia.'; }
-  catch (e) { $('ocr-aviso').textContent = ''; }
+  $('ticket-foto-preview').classList.add('oculto');
+  $('ticket-foto-preview').removeAttribute('src');
+  $('ticket-perfil').innerHTML = '<option value="">— Sin perfil (se elige al facturar) —</option>' + perfiles.map((p) => `<option value="${p.id}">${esc(p.nombre)} (${esc(p.rfc)})</option>`).join('');
   $('modal-ticket').classList.remove('oculto');
 });
-$('ticket-comercio').addEventListener('change', () => $('ticket-otro-wrap').classList.toggle('oculto', !!$('ticket-comercio').value));
 $('ticket-foto').addEventListener('change', async (e) => {
   const f = e.target.files[0];
-  if (!f) return;
+  if (!f) { fotoBase64 = null; return; }
   fotoBase64 = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(f); });
-  try {
-    const o = await api('/api/ocr', { method: 'POST', body: JSON.stringify({ foto_base64: fotoBase64 }) });
-    if (o.disponible && o.sugerencias) {
-      if (o.sugerencias.monto) $('ticket-monto').value = o.sugerencias.monto;
-      if (o.sugerencias.fecha_compra) $('ticket-fecha').value = o.sugerencias.fecha_compra;
-    }
-  } catch (err) {}
+  const prev = $('ticket-foto-preview');
+  prev.src = fotoBase64;
+  prev.classList.remove('oculto');
 });
 $('form-ticket').addEventListener('submit', async (e) => {
   e.preventDefault();
   try {
+    if (!fotoBase64) throw new Error('Falta la foto del ticket: es lo único que tienes que subir');
     await api('/api/tickets', {
       method: 'POST',
       body: JSON.stringify({
-        comercio_id: $('ticket-comercio').value ? Number($('ticket-comercio').value) : null,
-        comercio_otro: $('ticket-otro').value,
-        folio: $('ticket-folio').value,
-        fecha_compra: $('ticket-fecha').value,
-        monto: $('ticket-monto').value,
-        perfil_id: $('ticket-perfil').value ? Number($('ticket-perfil').value) : null,
         foto_base64: fotoBase64,
+        perfil_id: $('ticket-perfil').value ? Number($('ticket-perfil').value) : null,
         notas: $('ticket-notas').value,
       }),
     });
     $('modal-ticket').classList.add('oculto');
-    cargarTickets();
+    // El ticket nuevo entra a la cola mientras se leen sus datos: ahí se ve.
+    mostrarVista('cola');
   } catch (err) { $('ticket-error').textContent = err.message; }
 });
 document.querySelectorAll('.cerrar-modal').forEach((b) => b.addEventListener('click', () => b.closest('.modal').classList.add('oculto')));
@@ -241,9 +252,9 @@ function abrirFacturar(t) {
     : '<div class="aviso-caja">Este comercio no tiene portal verificado en el catálogo todavía. Pide la factura en tienda o desde tu cuenta del comercio, y sube aquí el XML y el PDF.</div>';
   $('facturar-contenido').innerHTML = `
     ${t.foto_path ? `<img class="foto-ticket" id="facturar-foto" alt="Foto del ticket">` : ''}
-    <div class="dato"><span>Comercio</span><b>${esc(t.comercio_nombre)}</b></div>
+    <div class="dato"><span>Comercio</span><b>${esc(t.comercio_nombre || '—')}</b></div>
     <div class="dato"><span>Folio del ticket</span><b>${esc(t.folio || '—')}</b></div>
-    <div class="dato"><span>Monto</span><b>${dinero(t.monto)}</b></div>
+    <div class="dato"><span>Monto</span><b>${t.monto !== null && t.monto !== undefined ? dinero(t.monto) : '—'}</b></div>
     ${t.fecha_limite ? `<div class="dato"><span>Fecha límite</span><b>${t.fecha_limite}</b></div>` : ''}
     <h3>Datos fiscales para copiar al portal</h3>
     ${datos}
