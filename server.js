@@ -1,5 +1,7 @@
 // Facturador de Tickets — app personal, multiusuario (varios usuarios con
-// usuario + contraseña; Jan pidió al menos dos).
+// usuario + contraseña; Jan pidió al menos dos). v1.2: crear un ticket es
+// SOLO subir la foto; Mole lee los datos (comercio, folio, fecha, monto) y
+// los completa después vía PATCH. Nada de captura manual obligatoria.
 // Node + Express + SQLite (node:sqlite). Sin servicios pagados: la factura la
 // emite el comercio en su portal oficial gratuito; la app organiza los
 // tickets, prepara los datos fiscales, valida el CFDI (XML) y archiva todo.
@@ -37,12 +39,39 @@ db.run(`CREATE TABLE IF NOT EXISTS comercios (
   plazo_tipo TEXT NOT NULL DEFAULT 'dias', plazo_dias INTEGER,
   verificado INTEGER NOT NULL DEFAULT 0, nota TEXT)`);
 db.run(`CREATE TABLE IF NOT EXISTS tickets (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, comercio_id INTEGER, comercio_nombre TEXT NOT NULL,
-  folio TEXT, fecha_compra TEXT NOT NULL, monto REAL NOT NULL, perfil_id INTEGER,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, comercio_id INTEGER, comercio_nombre TEXT,
+  folio TEXT, fecha_compra TEXT, monto REAL, perfil_id INTEGER,
   foto_path TEXT, estatus TEXT NOT NULL DEFAULT 'pendiente',
   uuid TEXT, xml_path TEXT, pdf_path TEXT, alerta TEXT, notas TEXT,
-  bloqueo_motivo TEXT, created_at TEXT)`);
+  bloqueo_motivo TEXT, datos_estado TEXT NOT NULL DEFAULT 'leido', created_at TEXT)`);
 try { db.run('ALTER TABLE tickets ADD COLUMN bloqueo_motivo TEXT'); } catch (e) { /* ya existe */ }
+try { db.run("ALTER TABLE tickets ADD COLUMN datos_estado TEXT NOT NULL DEFAULT 'leido'"); } catch (e) { /* ya existe */ }
+
+// Migración v1.2: en el esquema anterior comercio_nombre, fecha_compra y monto
+// eran NOT NULL (había que capturarlos a mano). Ahora el ticket nace solo con
+// la foto, así que si la tabla vieja trae esos NOT NULL se reconstruye sin
+// perder datos. Los tickets viejos ya traen datos: quedan como 'leido'.
+(function migrarTicketsV12() {
+  const row = db.get("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tickets'");
+  if (!row || !/fecha_compra TEXT NOT NULL/.test(row.sql)) return;
+  db.run('BEGIN');
+  try {
+    db.run(`CREATE TABLE tickets_v12 (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, comercio_id INTEGER, comercio_nombre TEXT,
+      folio TEXT, fecha_compra TEXT, monto REAL, perfil_id INTEGER,
+      foto_path TEXT, estatus TEXT NOT NULL DEFAULT 'pendiente',
+      uuid TEXT, xml_path TEXT, pdf_path TEXT, alerta TEXT, notas TEXT,
+      bloqueo_motivo TEXT, datos_estado TEXT NOT NULL DEFAULT 'leido', created_at TEXT)`);
+    db.run(`INSERT INTO tickets_v12 (id, comercio_id, comercio_nombre, folio, fecha_compra, monto, perfil_id, foto_path, estatus, uuid, xml_path, pdf_path, alerta, notas, bloqueo_motivo, datos_estado, created_at)
+      SELECT id, comercio_id, comercio_nombre, folio, fecha_compra, monto, perfil_id, foto_path, estatus, uuid, xml_path, pdf_path, alerta, notas, bloqueo_motivo,
+        CASE WHEN comercio_nombre IS NOT NULL AND comercio_nombre <> '' AND fecha_compra IS NOT NULL AND monto IS NOT NULL THEN 'leido' ELSE 'pendiente_lectura' END,
+        created_at FROM tickets`);
+    db.run('DROP TABLE tickets');
+    db.run('ALTER TABLE tickets_v12 RENAME TO tickets');
+    db.run('COMMIT');
+    console.log('Migración v1.2: tabla tickets reconstruida sin NOT NULL en los datos del ticket.');
+  } catch (e) { try { db.run('ROLLBACK'); } catch (e2) {} throw e; }
+})();
 
 // ---------------------------------------------------------------------------
 // Catálogo inicial de comercios. URLs y plazos verificados por búsqueda web
@@ -145,6 +174,18 @@ function fechaLimite(fechaCompra, comercio) {
   }
 }
 function hoyISO() { return new Date().toISOString().slice(0, 10); }
+// El ticket está 'leido' solo cuando ya se conocen comercio, fecha y monto;
+// mientras Mole no lee la foto, queda 'pendiente_lectura'.
+function calcularDatosEstado(t) {
+  const ok = t && t.comercio_nombre && String(t.comercio_nombre).trim() !== ''
+    && t.fecha_compra && t.monto !== null && t.monto !== undefined && t.monto !== '';
+  return ok ? 'leido' : 'pendiente_lectura';
+}
+function fechaValida(f) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(f))) return false;
+  const d = new Date(String(f) + 'T00:00:00Z');
+  return !isNaN(d) && d.toISOString().slice(0, 10) === String(f);
+}
 function decorarTicket(t) {
   const comercio = t.comercio_id ? db.get('SELECT * FROM comercios WHERE id = ?', [t.comercio_id]) : null;
   const limite = fechaLimite(t.fecha_compra, comercio);
@@ -298,28 +339,90 @@ app.get('/api/tickets', requireAuth, (req, res) => {
   res.json(rows.map(decorarTicket));
 });
 app.post('/api/tickets', requireAuth, (req, res) => {
-  const { comercio_id, comercio_otro, folio, fecha_compra, monto, perfil_id, foto_base64, notas } = req.body;
-  if (!fecha_compra || monto === undefined || monto === null || monto === '') return res.status(400).json({ error: 'Fecha de compra y monto son obligatorios' });
-  let comercioNombre = comercio_otro || '';
-  if (comercio_id) { const c = db.get('SELECT * FROM comercios WHERE id = ?', [comercio_id]); if (c) comercioNombre = c.nombre; }
-  if (!comercioNombre) return res.status(400).json({ error: 'Elige un comercio o escribe su nombre' });
+  // Flujo real (corrección de Jan, 2026-12-30): crear un ticket es SOLO subir
+  // la foto. Comercio, folio, fecha y monto los lee Mole después y los
+  // completa vía PATCH; aquí quedan opcionales/vacíos.
+  const { foto_base64, perfil_id, notas } = req.body;
+  if (!foto_base64) return res.status(400).json({ error: 'La foto del ticket es obligatoria: es lo único que hay que subir' });
   const fotoPath = guardarBase64(foto_base64, '.jpg');
-  // Flujo principal (decisión de Jan, 2026-12-30): el ticket nace EN COLA.
-  // El motor automático lo toma de ahí; el trámite manual es solo respaldo.
-  const r = db.run('INSERT INTO tickets (comercio_id, comercio_nombre, folio, fecha_compra, monto, perfil_id, foto_path, estatus, notas, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    [comercio_id || null, comercioNombre, folio || '', fecha_compra, parseFloat(monto), perfil_id || null, fotoPath, 'en_cola', notas || '', now()]);
+  if (!fotoPath) return res.status(400).json({ error: 'No se pudo guardar la foto' });
+  // Si quien crea el ticket ya manda datos leídos (p. ej. el procesador),
+  // se aceptan; si no, quedan vacíos y el ticket nace pendiente_lectura.
+  const b = req.body;
+  let comercioId = null, comercioNombre = null;
+  if (b.comercio_id) {
+    const c = db.get('SELECT * FROM comercios WHERE id = ?', [b.comercio_id]);
+    if (!c) return res.status(400).json({ error: 'Ese comercio no existe en el catálogo' });
+    comercioId = c.id; comercioNombre = c.nombre;
+  } else if (b.comercio_otro && String(b.comercio_otro).trim()) {
+    comercioNombre = String(b.comercio_otro).trim();
+  }
+  let fechaCompra = null, monto = null;
+  if (b.fecha_compra !== undefined && b.fecha_compra !== null && b.fecha_compra !== '') {
+    if (!fechaValida(b.fecha_compra)) return res.status(400).json({ error: 'Fecha de compra inválida (usa AAAA-MM-DD)' });
+    fechaCompra = b.fecha_compra;
+  }
+  if (b.monto !== undefined && b.monto !== null && b.monto !== '') {
+    const m = parseFloat(b.monto);
+    if (!Number.isFinite(m) || m < 0) return res.status(400).json({ error: 'Monto inválido' });
+    monto = m;
+  }
+  const datosEstado = calcularDatosEstado({ comercio_nombre: comercioNombre, fecha_compra: fechaCompra, monto });
+  // El ticket nace EN COLA: el motor automático lo toma de ahí.
+  const r = db.run('INSERT INTO tickets (comercio_id, comercio_nombre, folio, fecha_compra, monto, perfil_id, foto_path, estatus, datos_estado, notas, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    [comercioId, comercioNombre, b.folio ? String(b.folio) : null, fechaCompra, monto, perfil_id || null, fotoPath, 'en_cola', datosEstado, notas || '', now()]);
   res.json(decorarTicket(db.get('SELECT * FROM tickets WHERE id = ?', [r.lastInsertRowid])));
 });
 app.patch('/api/tickets/:id', requireAuth, (req, res) => {
   const t = db.get('SELECT * FROM tickets WHERE id = ?', [req.params.id]);
   if (!t) return res.status(404).json({ error: 'Ticket no encontrado' });
+  const b = req.body;
   const permitidos = ['en_cola', 'procesando', 'facturado', 'bloqueado', 'vencido', 'no_facturable', 'pendiente', 'en_tramite'];
-  if (req.body.estatus !== undefined) {
-    if (!permitidos.includes(req.body.estatus)) return res.status(400).json({ error: 'Estatus inválido' });
-    db.run('UPDATE tickets SET estatus = ? WHERE id = ?', [req.body.estatus, t.id]);
+  const sets = [], vals = [];
+  if (b.estatus !== undefined) {
+    if (!permitidos.includes(b.estatus)) return res.status(400).json({ error: 'Estatus inválido' });
+    sets.push('estatus = ?'); vals.push(b.estatus);
   }
-  if (req.body.bloqueo_motivo !== undefined) db.run('UPDATE tickets SET bloqueo_motivo = ? WHERE id = ?', [req.body.bloqueo_motivo, t.id]);
-  if (req.body.notas !== undefined) db.run('UPDATE tickets SET notas = ? WHERE id = ?', [req.body.notas, t.id]);
+  if (b.bloqueo_motivo !== undefined) { sets.push('bloqueo_motivo = ?'); vals.push(b.bloqueo_motivo); }
+  if (b.notas !== undefined) { sets.push('notas = ?'); vals.push(b.notas); }
+  if (b.folio !== undefined) { sets.push('folio = ?'); vals.push(b.folio === null ? null : String(b.folio)); }
+  if (b.perfil_id !== undefined) { sets.push('perfil_id = ?'); vals.push(b.perfil_id || null); }
+  if (b.fecha_compra !== undefined) {
+    if (b.fecha_compra === null || b.fecha_compra === '') { sets.push('fecha_compra = NULL'); }
+    else {
+      if (!fechaValida(b.fecha_compra)) return res.status(400).json({ error: 'Fecha de compra inválida (usa AAAA-MM-DD)' });
+      sets.push('fecha_compra = ?'); vals.push(b.fecha_compra);
+    }
+  }
+  if (b.monto !== undefined) {
+    if (b.monto === null || b.monto === '') { sets.push('monto = NULL'); }
+    else {
+      const m = parseFloat(b.monto);
+      if (!Number.isFinite(m) || m < 0) return res.status(400).json({ error: 'Monto inválido' });
+      sets.push('monto = ?'); vals.push(m);
+    }
+  }
+  // Comercio: comercio_id manda (toma el nombre del catálogo); si solo viene
+  // comercio_otro, se guarda el nombre y se limpia el id.
+  if (b.comercio_id !== undefined || b.comercio_otro !== undefined) {
+    let cid = t.comercio_id, cnombre = t.comercio_nombre;
+    if (b.comercio_otro !== undefined) { cnombre = b.comercio_otro ? String(b.comercio_otro).trim() : null; cid = null; }
+    if (b.comercio_id !== undefined) {
+      if (b.comercio_id === null) { cid = null; }
+      else {
+        const c = db.get('SELECT * FROM comercios WHERE id = ?', [b.comercio_id]);
+        if (!c) return res.status(400).json({ error: 'Ese comercio no existe en el catálogo' });
+        cid = c.id; cnombre = c.nombre;
+      }
+    }
+    sets.push('comercio_id = ?'); vals.push(cid);
+    sets.push('comercio_nombre = ?'); vals.push(cnombre);
+  }
+  if (sets.length) db.run(`UPDATE tickets SET ${sets.join(', ')} WHERE id = ?`, [...vals, t.id]);
+  // Recalcular si los datos ya están completos (pendiente_lectura → leido).
+  const t2 = db.get('SELECT * FROM tickets WHERE id = ?', [t.id]);
+  const de = calcularDatosEstado(t2);
+  if (de !== t2.datos_estado) db.run('UPDATE tickets SET datos_estado = ? WHERE id = ?', [de, t.id]);
   res.json(decorarTicket(db.get('SELECT * FROM tickets WHERE id = ?', [t.id])));
 });
 app.delete('/api/tickets/:id', requireAuth, (req, res) => { db.run('DELETE FROM tickets WHERE id = ?', [req.params.id]); res.json({ ok: true }); });
@@ -346,6 +449,7 @@ app.post('/api/tickets/:id/factura', requireAuth, (req, res) => {
     if (!perfil) alertas.push('El ticket no tiene perfil fiscal elegido: no se pudo validar el RFC receptor.');
     if (!datos.rfcReceptor) alertas.push('No se encontró el RFC receptor en el XML.');
     if (datos.total === null) alertas.push('No se encontró el total en el XML.');
+    else if (t.monto === null || t.monto === undefined) alertas.push('El ticket aún no tiene monto leído (sigue pendiente de lectura): no se pudo comparar el total del XML.');
     else if (Math.abs(datos.total - t.monto) > 0.011) {
       alertas.push(`El total del XML ($${datos.total.toFixed(2)}) NO coincide con el monto del ticket ($${Number(t.monto).toFixed(2)}).`);
     }
@@ -399,7 +503,7 @@ app.get('/api/export', requireAuth, (req, res) => {
   const rows = db.all("SELECT tk.*, pf.nombre AS perfil_nombre, pf.rfc AS perfil_rfc FROM tickets tk LEFT JOIN perfiles pf ON pf.id = tk.perfil_id WHERE substr(tk.fecha_compra, 1, 7) = ? ORDER BY tk.fecha_compra, tk.id", [mes]).map(decorarTicket);
   const esc = (v) => '"' + String(v === null || v === undefined ? '' : v).replace(/"/g, '""') + '"';
   const lineas = [['ID', 'Comercio', 'Folio', 'Fecha compra', 'Fecha límite', 'Monto', 'Perfil fiscal', 'RFC', 'Estatus', 'UUID', 'Alertas'].join(',')];
-  for (const t of rows) lineas.push([t.id, t.comercio_nombre, t.folio || '', t.fecha_compra, t.fecha_limite || '', Number(t.monto).toFixed(2), t.perfil_nombre || '', t.perfil_rfc || '', t.estatus, t.uuid || '', (t.alerta_lista || []).join(' | ')].map(esc).join(','));
+  for (const t of rows) lineas.push([t.id, t.comercio_nombre || '', t.folio || '', t.fecha_compra || '', t.fecha_limite || '', t.monto === null || t.monto === undefined ? '' : Number(t.monto).toFixed(2), t.perfil_nombre || '', t.perfil_rfc || '', t.estatus, t.uuid || '', (t.alerta_lista || []).join(' | ')].map(esc).join(','));
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="facturas-${mes}.csv"`);
   res.send('﻿' + lineas.join('\r\n'));

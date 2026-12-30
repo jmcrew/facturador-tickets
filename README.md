@@ -1,11 +1,16 @@
-# Facturador de Tickets — v1.1 (multiusuario)
+# Facturador de Tickets — v1.2 (solo foto)
 
-App web personal de Jan, ahora con **varios usuarios** (cada quien con su
-usuario y contraseña; Jan pidió «dos usuarios aunque sea»), para facturar los
-tickets de **sus compras por fuera**. No tiene nada que ver con promotores ni
-con JM Crew Central. Sin servicios pagados: la factura la emite siempre el
-comercio en su portal oficial gratuito; la app organiza, lee, prepara, valida
-y archiva.
+App web personal de Jan, multiusuario (cada quien con su usuario y
+contraseña; Jan pidió «dos usuarios aunque sea»), para facturar los tickets
+de **sus compras por fuera**. No tiene nada que ver con promotores ni con
+JM Crew Central. Sin servicios pagados: la factura la emite siempre el
+comercio en su portal oficial gratuito; la app organiza, prepara, valida y
+archiva. Los datos de cada ticket los lee **Mole**, no Jan.
+
+**Corrección v1.2 (queja real de Jan, 2026-12-30):** crear un ticket pedía
+capturar a mano comercio, folio, fecha y monto — eso era hacerlo él mismo y
+no es lo que pidió. Ahora crear un ticket es **SOLO subir la foto**; todo lo
+demás lo genera el sistema.
 
 Stack (mismo patrón que PROMADIS): Node + Express + `node:sqlite`, una sola
 dependencia (express). Interfaz en español, pastel rosa/rojo estilo JM,
@@ -26,36 +31,61 @@ npm start            # puerto 3200 (o PORT=xxxx npm start)
 - La base vive en `data/facturador.db` y los archivos (foto del ticket, XML,
   PDF) en `data/uploads/`. Se puede cambiar con la variable `DATA_DIR`.
 
-## Flujo principal: facturación AUTOMÁTICA (decisión de Jan, 2026-12-30)
+## Flujo principal: SOLO LA FOTO (decisión de Jan, 2026-12-30)
 
-El flujo normal **no** es entrar a portales a mano:
+El flujo normal **no** es capturar datos ni entrar a portales a mano:
 
-1. Jan toma la **foto del ticket** y lo guarda en la app. El ticket nace con
-   estatus **`en_cola`** y entra a la vista **Cola de facturación**.
-2. Un **motor automático** (fuera de esta app, ver abajo) toma la cola y hace
-   el trámite en el portal oficial de cada comercio.
-3. Estados del ticket: `en_cola` → `procesando` → `facturado`; si el portal
+1. Jan toma la **foto del ticket** y la sube en la app (formulario «Nuevo
+   ticket» = foto, y opcionalmente perfil fiscal y una nota; **nada más**).
+   El ticket nace con estatus **`en_cola`** y **`datos_estado =
+   pendiente_lectura`**, y se ve en la **Cola de facturación** con su foto y
+   el chip «📖 Leyendo ticket…».
+2. **Mole lee la foto** y completa los datos del ticket (comercio, folio,
+   fecha de compra y monto) vía `PATCH /api/tickets/:id`. Al quedar
+   completos, `datos_estado` pasa a **`leido`** y recién entonces la app
+   calcula la **fecha límite** según el plazo del comercio (antes no se
+   muestra ninguna fecha límite falsa).
+3. El **motor automático** toma la cola y hace el trámite en el portal
+   oficial de cada comercio con los datos leídos y el perfil fiscal.
+4. Estados del ticket: `en_cola` → `procesando` → `facturado`; si el portal
    pide **captcha** o truena, el ticket queda **`bloqueado`** (con motivo) y
    solo entonces el administrador lo factura a mano con el botón de respaldo
    «Facturar a mano» (abre el portal oficial y muestra los datos fiscales del
    perfil listos para copiar). También existen `vencido` y `no_facturable`.
-4. Al llegar el XML/PDF, la app **parsea el CFDI y valida**: RFC receptor =
+5. Al llegar el XML/PDF, la app **parsea el CFDI y valida**: RFC receptor =
    RFC del perfil elegido, Total del XML = monto del ticket, y extrae el
    **UUID**. Si algo no cuadra, deja una **alerta visible** en el ticket.
+
+Detalles de la API para el procesador (Mole):
+
+- `POST /api/tickets` — acepta **solo `foto_base64` (obligatoria)** +
+  `perfil_id` y `notas` opcionales. Comercio/folio/fecha/monto quedan
+  vacíos (también se aceptan si quien crea el ticket ya los trae leídos).
+  Sin foto → 400.
+- `PATCH /api/tickets/:id` — además de `estatus`/`bloqueo_motivo`/`notas`,
+  acepta los datos leídos: `comercio_id` (toma el nombre del catálogo;
+  400 si no existe), `comercio_otro`, `folio`, `fecha_compra`
+  (AAAA-MM-DD validada; 400 si el formato es inválido), `monto` (número
+  ≥ 0) y `perfil_id`. Tras cada PATCH se recalcula `datos_estado`.
+- `GET /api/cola` — tickets por atender (procesando, en cola, bloqueados,
+  vencidos; en ese orden).
+- `POST /api/tickets/:id/factura` — subir el XML/PDF obtenidos; la app los
+  valida sola (RFC, total, UUID) y pasa el ticket a `facturado`.
+- La **vista por mes** y el resumen usan `fecha_compra`: un ticket aún sin
+  leer **no aparece en ningún mes** (queda en la cola), sin romper el
+  resumen ni el export CSV.
+- **Migración v1.2**: el esquema anterior exigía comercio/fecha/monto
+  `NOT NULL`; al arrancar, si la base trae ese esquema, la tabla `tickets`
+  se reconstruye sin esos `NOT NULL` y con la columna `datos_estado`,
+  conservando todos los tickets (los viejos quedan como `leido`).
 
 ### Diseño del motor automático (pendiente de construir, fase 2)
 
 - Proceso operado por Mole con navegador, en sesiones programadas.
-- Consume la cola por la API de la app:
-  - `GET /api/cola` — tickets por atender (procesando, en cola, bloqueados,
-    vencidos; en ese orden).
-  - `PATCH /api/tickets/:id` — marcar `procesando`; si el portal pide captcha
-    o falla, marcar `bloqueado` con `bloqueo_motivo`.
-  - `POST /api/tickets/:id/factura` — subir el XML/PDF obtenidos; la app los
-    valida sola (RFC, total, UUID) y pasa el ticket a `facturado`.
-- Por cada ticket: abre el portal oficial del comercio (catálogo de la app),
-  captura folio/fecha/monto del ticket y los datos fiscales del perfil, y
-  descarga o recibe el XML y el PDF.
+- Por cada ticket: lee la foto, completa los datos con `PATCH`, abre el
+  portal oficial del comercio (catálogo de la app), captura los datos del
+  ticket y los datos fiscales del perfil, y descarga o recibe el XML y el
+  PDF.
 - Los portales con captcha, los que exigen cuenta (p. ej. Soriana) o los que
   fallen dejan el ticket en `bloqueado` para intervención manual; el motor no
   insiste en bucle.
@@ -77,8 +107,10 @@ El flujo normal **no** es entrar a portales a mano:
 - **Perfiles fiscales** múltiples (nombre/razón social, RFC, CP, régimen, uso
   CFDI). **Vacíos a propósito**: Jan los captura; no hay datos reales
   precargados.
-- **Tickets**: foto (evidencia guardada), comercio, folio, fecha de compra,
-  monto, perfil fiscal. Fecha límite automática según el plazo del comercio.
+- **Tickets**: se crean **solo con la foto** (evidencia guardada) y quedan
+  `pendiente_lectura`; Mole completa comercio, folio, fecha de compra y
+  monto vía PATCH y pasan a `leido`. Fecha límite automática según el plazo
+  del comercio, solo cuando los datos ya están leídos.
 - **Catálogo de 14 comercios** con portal oficial y plazo. URLs verificadas
   por búsqueda web el 2026-12-30 (Walmart/Sam's/Bodega Aurrera, OXXO, Costco,
   Office Depot, Home Depot, Liverpool, Chedraui, Soriana, Starbucks/Alsea).
@@ -89,9 +121,37 @@ El flujo normal **no** es entrar a portales a mano:
   bloqueados, por vencer y vencidos; **export CSV del mes** y descarga de
   foto/XML/PDF por ticket (para el contador).
 - **OCR opcional**: si el binario `tesseract` está instalado en el servidor,
-  la app intenta leer monto y fecha de la foto (`/api/ocr`); si no está,
-  responde `disponible:false` y la captura es manual asistida, sin romper
-  nada. En esta máquina **tesseract NO está instalado** (verificado).
+  la app puede intentar leer monto y fecha de la foto (`/api/ocr`); si no
+  está, responde `disponible:false` sin romper nada. Ya no se usa para
+  prellenar formularios (el formulario ya no captura datos): la lectura de
+  los tickets la hace Mole. En esta máquina **tesseract NO está
+  instalado** (verificado).
+
+## Pruebas v1.2 — solo foto (2026-12-30, servidor local puerto 3217, DATA_DIR desechable)
+
+- Crear ticket **solo con la foto** (base64 de un PNG mínimo, sin comercio,
+  folio, fecha ni monto) → **200**: nace `en_cola`, `datos_estado =
+  pendiente_lectura`, campos en null y `fecha_limite = null` (sin fechas
+  falsas). Sin foto → **400**. ✔
+- Resumen del mes y lista del mes **con un ticket sin fecha**: no truena; el
+  ticket sin leer simplemente no aparece en el mes (total 0) y sí aparece en
+  la lista general como `pendiente_lectura`. ✔
+- `PATCH` con los datos leídos (comercio_id de Walmart, folio `TC#1234`,
+  fecha `2026-12-29`, monto `1250.50`) → `datos_estado = leido` y
+  **fecha límite calculada: 2027-01-05** (29-dic + 7 días). ✔
+- `PATCH` con fecha en formato inválido → **400**; con `comercio_id`
+  inexistente → **400**; con `comercio_otro` → nombre guardado y `leido`,
+  sin fecha límite (comercio fuera de catálogo). ✔
+- Regresión multiusuario: setup, login de usuario 1 y usuario 2, contraseña
+  mala → 401. ✔
+- Regresión CFDI: subir el XML de ejemplo al ticket ya leído (Total =
+  monto, RFC receptor = perfil) → `facturado`, **UUID extraído, sin
+  alertas**; resumen del mes y export CSV correctos con los dos tickets. ✔
+- **Migración**: base creada con el esquema viejo (NOT NULL) y un ticket
+  completo → al arrancar, el servidor reconstruye la tabla (log de
+  migración), el ticket viejo queda `leido` con sus datos intactos y se
+  puede crear un ticket solo-foto en esa misma base. ✔
+- Servidores de prueba apagados al terminar.
 
 ## Pruebas corridas (2026-12-30, servidor local en puerto 3210, datos de prueba)
 
@@ -144,7 +204,8 @@ de prueba), nunca datos reales.
   listos. Nadie ha automatizado portales reales todavía.
 - **URLs por confirmar**: Amazon México, Farmacias del Ahorro, 7-Eleven.
 - **OCR**: requiere instalar `tesseract-ocr` (+ idioma `spa`) en el servidor
-  donde corra; hoy no está instalado y la lectura es manual.
+  donde corra; hoy no está instalado. No bloquea nada: la lectura de los
+  datos la hace Mole leyendo la foto.
 - Plazos: los portales cambian sin avisar; el de Sam's Club no está publicado
   (quedó `sin_plazo`). Walmart se cargó con 7 días (fuente verificada
   dic-2026), aunque otras guías citan 30.
