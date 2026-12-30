@@ -1,4 +1,4 @@
-# Facturador de Tickets — v1.2 (solo foto)
+# Facturador de Tickets — v1.3 (foto: cámara o archivo)
 
 App web personal de Jan, multiusuario (cada quien con su usuario y
 contraseña; Jan pidió «dos usuarios aunque sea»), para facturar los tickets
@@ -11,6 +11,15 @@ archiva. Los datos de cada ticket los lee **Mole**, no Jan.
 capturar a mano comercio, folio, fecha y monto — eso era hacerlo él mismo y
 no es lo que pidió. Ahora crear un ticket es **SOLO subir la foto**; todo lo
 demás lo genera el sistema.
+
+**Cambio v1.3 (pedido de Jan, 2026-12-30):** en «Nuevo ticket» la foto se
+elige con DOS botones grandes, pensados para tablet/teléfono: **«📷 Tomar
+foto»** abre la cámara del dispositivo directo desde la app (input
+`accept="image/*"` con `capture="environment"`) y **«📁 Subir archivo»**
+abre el selector de archivos/galería (input `accept="image/*"` sin
+`capture`). Ambos inputs están ocultos y alimentan la **misma** vista
+previa y el mismo guardado (`foto_base64`); perfil fiscal y nota siguen
+opcionales. Sin cambios en el servidor.
 
 Stack (mismo patrón que PROMADIS): Node + Express + `node:sqlite`, una sola
 dependencia (express). Interfaz en español, pastel rosa/rojo estilo JM,
@@ -36,7 +45,9 @@ npm start            # puerto 3200 (o PORT=xxxx npm start)
 El flujo normal **no** es capturar datos ni entrar a portales a mano:
 
 1. Jan toma la **foto del ticket** y la sube en la app (formulario «Nuevo
-   ticket» = foto, y opcionalmente perfil fiscal y una nota; **nada más**).
+   ticket» = foto — botón «📷 Tomar foto» para la cámara o «📁 Subir
+   archivo» para la galería —, y opcionalmente perfil fiscal y una nota;
+   **nada más**).
    El ticket nace con estatus **`en_cola`** y **`datos_estado =
    pendiente_lectura`**, y se ve en la **Cola de facturación** con su foto y
    el chip «📖 Leyendo ticket…».
@@ -126,6 +137,26 @@ Detalles de la API para el procesador (Mole):
   prellenar formularios (el formulario ya no captura datos): la lectura de
   los tickets la hace Mole. En esta máquina **tesseract NO está
   instalado** (verificado).
+
+## Pruebas v1.3 — cámara o archivo (2026-12-30, servidor local puerto 3219, DATA_DIR desechable)
+
+- Página principal, `app.js` y `style.css` servidos → **200**. ✔
+- HTML servido del modal «Nuevo ticket»: existen **dos inputs de foto** —
+  `ticket-foto-camara` con `accept="image/*"` **y** `capture="environment"`,
+  y `ticket-foto-archivo` con `accept="image/*"` **sin** `capture` — y los
+  dos botones grandes «📷 Tomar foto» y «📁 Subir archivo». El conteo de
+  `capture="environment"` en la página es exactamente **1**. ✔
+- JS servido: ambos inputs escuchan el **mismo** handler `alElegirFoto`
+  (misma vista previa y mismo `fotoBase64`), cada botón dispara el `click()`
+  de su input, el envío del formulario manda `foto_base64: fotoBase64` como
+  antes, y **no quedan referencias al id viejo** `ticket-foto`. Sintaxis de
+  `app.js` verificada con `node --check`. ✔
+- Flujo completo con el payload que manda el formulario (setup → login →
+  `POST /api/tickets` solo con la foto) → ticket creado y visible en la
+  cola como `en_cola` / `pendiente_lectura`. ✔
+- Servidor de prueba apagado al terminar. La apertura real de la cámara
+  depende del navegador/dispositivo (en escritorio `capture` se ignora y
+  abre el selector de archivos; en Android/iOS abre la cámara trasera).
 
 ## Pruebas v1.2 — solo foto (2026-12-30, servidor local puerto 3217, DATA_DIR desechable)
 
