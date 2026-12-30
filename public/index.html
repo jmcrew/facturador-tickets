@@ -117,7 +117,13 @@
     <h2>Nuevo ticket</h2>
     <p class="nota">Solo sube la <b>foto del ticket</b>. Mole lee los datos (comercio, folio, fecha y monto) y lo factura; tú no capturas nada.</p>
     <form id="form-ticket">
-      <label>Foto del ticket <input type="file" id="ticket-foto" accept="image/*" required></label>
+      <p class="foto-titulo">Foto del ticket</p>
+      <div class="foto-opciones">
+        <button type="button" id="btn-foto-camara" class="foto-opcion primario">📷 Tomar foto</button>
+        <button type="button" id="btn-foto-archivo" class="foto-opcion">📁 Subir archivo</button>
+      </div>
+      <input type="file" id="ticket-foto-camara" accept="image/*" capture="environment" class="input-foto-oculto">
+      <input type="file" id="ticket-foto-archivo" accept="image/*" class="input-foto-oculto">
       <img id="ticket-foto-preview" class="foto-ticket oculto" alt="Vista previa de la foto del ticket">
       <label>Perfil fiscal (opcional)
         <select id="ticket-perfil"></select>

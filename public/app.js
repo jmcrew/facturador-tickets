@@ -209,14 +209,22 @@ $('btn-nuevo').addEventListener('click', () => {
   $('ticket-perfil').innerHTML = '<option value="">— Sin perfil (se elige al facturar) —</option>' + perfiles.map((p) => `<option value="${p.id}">${esc(p.nombre)} (${esc(p.rfc)})</option>`).join('');
   $('modal-ticket').classList.remove('oculto');
 });
-$('ticket-foto').addEventListener('change', async (e) => {
+// La foto puede venir de DOS botones: «Tomar foto» abre la cámara del
+// dispositivo (input con capture="environment") y «Subir archivo» abre el
+// selector de archivos/galería (input sin capture). Ambas rutas alimentan
+// la MISMA vista previa y el mismo fotoBase64 que se envía al guardar.
+async function alElegirFoto(e) {
   const f = e.target.files[0];
-  if (!f) { fotoBase64 = null; return; }
+  if (!f) return; // si cancela, se conserva la foto ya elegida (si había)
   fotoBase64 = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(f); });
   const prev = $('ticket-foto-preview');
   prev.src = fotoBase64;
   prev.classList.remove('oculto');
-});
+}
+$('ticket-foto-camara').addEventListener('change', alElegirFoto);
+$('ticket-foto-archivo').addEventListener('change', alElegirFoto);
+$('btn-foto-camara').addEventListener('click', () => $('ticket-foto-camara').click());
+$('btn-foto-archivo').addEventListener('click', () => $('ticket-foto-archivo').click());
 $('form-ticket').addEventListener('submit', async (e) => {
   e.preventDefault();
   try {
