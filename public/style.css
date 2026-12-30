@@ -59,3 +59,29 @@ button:hover, .boton:hover { filter: brightness(.97); }
 .foto-ticket { max-width: 100%; border-radius: 10px; border: 1px solid var(--borde); }
 .foto-tarjeta { display: block; max-height: 220px; width: auto; max-width: 100%; margin: 10px 0; }
 .acciones { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+
+/* ------------- Obturador con el logo de JM Crew en 4 pedazos -------------
+   Overlay a pantalla completa que NO bloquea (pointer-events: none).
+   El obturador SON los 4 cuadrantes del logo oficial (logo-jmcrew.png, el
+   asset tal cual): cada pedazo es un div con el logo de fondo recortado a
+   su cuadrante (background-size 200% 200% + background-position). Los
+   pedazos entran desde fuera como las hojas del obturador cerrándose, se
+   juntan al centro y FORMAN el logo completo (obturador cerrado); pausa
+   breve con el logo formado; luego se separan como obturador que se abre
+   y el logo desaparece. SIN flash. Duración total: 1 s. */
+.obturador { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; overflow: hidden; pointer-events: none; }
+.obturador-logo4 { position: relative; width: min(68vw, 320px); aspect-ratio: 900 / 778; }
+.obturador-logo4 .pedazo { position: absolute; width: 50%; height: 50%; background-image: url('logo-jmcrew.png'); background-size: 200% 200%; background-repeat: no-repeat; opacity: 0; }
+.pedazo-tl { top: 0; left: 0; background-position: 0 0; --dx: -130%; --dy: -130%; }
+.pedazo-tr { top: 0; left: 50%; background-position: 100% 0; --dx: 130%; --dy: -130%; }
+.pedazo-bl { top: 50%; left: 0; background-position: 0 100%; --dx: -130%; --dy: 130%; }
+.pedazo-br { top: 50%; left: 50%; background-position: 100% 100%; --dx: 130%; --dy: 130%; }
+.obturador.activo .pedazo { animation: obturador-pedazo 1s ease-in-out both; }
+@keyframes obturador-pedazo {
+  0% { transform: translate(var(--dx), var(--dy)); opacity: 0; }
+  35%, 58% { transform: translate(0, 0); opacity: 1; }
+  100% { transform: translate(var(--dx), var(--dy)); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .obturador { display: none !important; }
+}
