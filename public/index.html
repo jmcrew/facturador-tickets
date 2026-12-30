@@ -14,6 +14,7 @@
     <button data-vista="cola" class="navbtn">Cola de facturación</button>
     <button data-vista="perfiles" class="navbtn">Perfiles fiscales</button>
     <button data-vista="catalogo" class="navbtn">Comercios</button>
+    <button data-vista="usuarios" class="navbtn">Usuarios</button>
     <button id="btn-salir" class="navbtn salir">Salir</button>
   </nav>
 </header>
@@ -23,7 +24,10 @@
   <h1>🧾 Facturador de Tickets</h1>
   <p id="acceso-texto">Cargando…</p>
   <form id="form-acceso">
-    <label>Contraseña de administrador
+    <label>Usuario
+      <input type="text" id="acceso-user" autocomplete="username" required>
+    </label>
+    <label>Contraseña
       <input type="password" id="acceso-pass" autocomplete="current-password" required>
     </label>
     <label id="acceso-pass2-wrap" class="oculto">Repite la contraseña
@@ -80,6 +84,31 @@
     <p class="nota">La factura la emite el comercio en su portal oficial (gratis). Los marcados «por confirmar» no tienen URL verificada todavía: puedes capturar la correcta aquí.</p>
   </div>
   <div id="lista-comercios"></div>
+</main>
+
+<!-- Usuarios -->
+<main id="vista-usuarios" class="oculto">
+  <div class="card">
+    <h2>Usuarios</h2>
+    <p class="nota">Cada usuario entra con su propio usuario y contraseña. No se puede eliminar al último usuario ni eliminarte a ti mismo.</p>
+    <h3>Crear usuario nuevo</h3>
+    <form id="form-usuario">
+      <label>Usuario <input id="usuario-nombre" autocomplete="off" required></label>
+      <label>Contraseña <input type="password" id="usuario-pass" autocomplete="new-password" required></label>
+      <button type="submit" class="primario">Crear usuario</button>
+      <p class="error" id="usuario-error"></p>
+      <p class="nota" id="usuario-ok"></p>
+    </form>
+    <h3>Cambiar mi contraseña</h3>
+    <form id="form-mi-password">
+      <label>Contraseña actual <input type="password" id="mipass-actual" autocomplete="current-password" required></label>
+      <label>Contraseña nueva <input type="password" id="mipass-nueva" autocomplete="new-password" required></label>
+      <button type="submit" class="primario">Cambiar contraseña</button>
+      <p class="error" id="mipass-error"></p>
+      <p class="nota" id="mipass-ok"></p>
+    </form>
+  </div>
+  <div id="lista-usuarios"></div>
 </main>
 
 <!-- Modal: nuevo ticket -->

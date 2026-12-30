@@ -21,12 +21,12 @@ async function iniciar() {
   if (est.autenticado) return entrar();
   $('vista-acceso').classList.remove('oculto');
   if (!est.tienePassword) {
-    $('acceso-texto').textContent = 'Primera vez: crea tu contraseña de administrador. Solo tú entras a esta app.';
+    $('acceso-texto').textContent = 'Primera vez: crea el primer usuario (usuario y contraseña) para entrar a la app.';
     $('acceso-pass2-wrap').classList.remove('oculto');
-    $('acceso-btn').textContent = 'Crear contraseña y entrar';
+    $('acceso-btn').textContent = 'Crear usuario y entrar';
     $('form-acceso').dataset.modo = 'setup';
   } else {
-    $('acceso-texto').textContent = 'Escribe tu contraseña de administrador.';
+    $('acceso-texto').textContent = 'Escribe tu usuario y contraseña.';
     $('form-acceso').dataset.modo = 'login';
   }
 }
@@ -34,12 +34,13 @@ $('form-acceso').addEventListener('submit', async (e) => {
   e.preventDefault();
   $('acceso-error').textContent = '';
   const pw = $('acceso-pass').value;
+  const user = $('acceso-user').value.trim();
   try {
     if (e.target.dataset.modo === 'setup') {
       if (pw !== $('acceso-pass2').value) throw new Error('Las contraseñas no coinciden');
-      await api('/api/auth/setup', { method: 'POST', body: JSON.stringify({ password: pw }) });
+      await api('/api/auth/setup', { method: 'POST', body: JSON.stringify({ username: user, password: pw }) });
     }
-    const r = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ password: pw }) });
+    const r = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ username: user, password: pw }) });
     token = r.token;
     localStorage.setItem('ft_token', token);
     entrar();
@@ -62,11 +63,12 @@ $('btn-salir').addEventListener('click', async () => {
 document.querySelectorAll('.navbtn[data-vista]').forEach((b) => b.addEventListener('click', () => mostrarVista(b.dataset.vista)));
 function mostrarVista(v) {
   document.querySelectorAll('.navbtn[data-vista]').forEach((b) => b.classList.toggle('activo', b.dataset.vista === v));
-  ['tickets', 'cola', 'perfiles', 'catalogo'].forEach((x) => $('vista-' + x).classList.toggle('oculto', x !== v));
+  ['tickets', 'cola', 'perfiles', 'catalogo', 'usuarios'].forEach((x) => $('vista-' + x).classList.toggle('oculto', x !== v));
   if (v === 'tickets') cargarTickets();
   if (v === 'cola') cargarCola();
   if (v === 'perfiles') renderPerfiles();
   if (v === 'catalogo') renderComercios();
+  if (v === 'usuarios') cargarUsuarios();
 }
 async function cargarCatalogos() {
   perfiles = await api('/api/perfiles');
@@ -302,6 +304,42 @@ $('form-perfil').addEventListener('submit', async (e) => {
   else await api('/api/perfiles', { method: 'POST', body: JSON.stringify(datos) });
   $('form-perfil').reset(); $('perfil-id').value = ''; $('perfil-cancelar').classList.add('oculto');
   perfiles = await api('/api/perfiles'); renderPerfiles();
+});
+
+// ------------------------------ usuarios -----------------------------------
+let usuariosCache = [];
+async function cargarUsuarios() {
+  usuariosCache = await api('/api/usuarios');
+  $('lista-usuarios').innerHTML = usuariosCache.map((u) => `<div class="card">
+    <strong>${esc(u.username)}</strong>${u.soy_yo ? ' <span class="chip en_cola">tú</span>' : ''}
+    <div class="dato"><span>Creado</span><b>${esc((u.created_at || '').slice(0, 10))}</b></div>
+    ${u.soy_yo ? '' : `<div class="acciones"><button onclick="borrarUsuario(${u.id})">Eliminar</button></div>`}
+  </div>`).join('');
+}
+window.borrarUsuario = async (id) => {
+  const u = usuariosCache.find((x) => x.id === id);
+  if (!confirm('¿Eliminar al usuario «' + (u ? u.username : id) + '»? Ya no podrá entrar.')) return;
+  try { await api('/api/usuarios/' + id, { method: 'DELETE' }); cargarUsuarios(); }
+  catch (err) { alert(err.message); }
+};
+$('form-usuario').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('usuario-error').textContent = ''; $('usuario-ok').textContent = '';
+  try {
+    const u = await api('/api/usuarios', { method: 'POST', body: JSON.stringify({ username: $('usuario-nombre').value, password: $('usuario-pass').value }) });
+    $('usuario-ok').textContent = 'Usuario «' + u.username + '» creado. Ya puede entrar con su contraseña.';
+    $('form-usuario').reset();
+    cargarUsuarios();
+  } catch (err) { $('usuario-error').textContent = err.message; }
+});
+$('form-mi-password').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('mipass-error').textContent = ''; $('mipass-ok').textContent = '';
+  try {
+    await api('/api/usuarios/mi-password', { method: 'POST', body: JSON.stringify({ password_actual: $('mipass-actual').value, password_nueva: $('mipass-nueva').value }) });
+    $('mipass-ok').textContent = 'Contraseña cambiada.';
+    $('form-mi-password').reset();
+  } catch (err) { $('mipass-error').textContent = err.message; }
 });
 
 // ------------------------------ comercios ----------------------------------
