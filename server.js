@@ -1,4 +1,5 @@
-// Facturador de Tickets — app personal, un solo usuario administrador.
+// Facturador de Tickets — app personal, multiusuario (varios usuarios con
+// usuario + contraseña; Jan pidió al menos dos).
 // Node + Express + SQLite (node:sqlite). Sin servicios pagados: la factura la
 // emite el comercio en su portal oficial gratuito; la app organiza los
 // tickets, prepara los datos fiscales, valida el CFDI (XML) y archiva todo.
@@ -24,6 +25,10 @@ const now = () => new Date().toISOString();
 
 db.run(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)`);
 db.run(`CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, created_at TEXT, expires_at TEXT)`);
+db.run(`CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL, created_at TEXT)`);
+try { db.run('ALTER TABLE sessions ADD COLUMN user_id INTEGER'); } catch (e) { /* ya existe */ }
 db.run(`CREATE TABLE IF NOT EXISTS perfiles (
   id INTEGER PRIMARY KEY AUTOINCREMENT, nombre TEXT NOT NULL, rfc TEXT NOT NULL,
   cp TEXT, regimen TEXT, uso_cfdi TEXT, created_at TEXT)`);
@@ -82,6 +87,30 @@ function verifyPassword(pw, stored) {
 function getSetting(k) { const r = db.get('SELECT value FROM settings WHERE key = ?', [k]); return r ? r.value : null; }
 function setSetting(k, v) { db.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [k, v]); }
 
+// Migración suave del esquema anterior (contraseña única en settings):
+// si existe admin_hash y todavía no hay usuarios, se crea el usuario "admin"
+// con ese mismo hash, para que el acceso actual siga funcionando.
+(function migrarAdminLegacy() {
+  const legacy = getSetting('admin_hash');
+  if (!legacy) return;
+  const n = db.get('SELECT COUNT(*) AS n FROM users');
+  if (n && n.n === 0) {
+    db.run('INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)', ['admin', legacy, now()]);
+    console.log('Migración: usuario "admin" creado desde la contraseña legacy.');
+  }
+})();
+
+function contarUsuarios() { const r = db.get('SELECT COUNT(*) AS n FROM users'); return r ? r.n : 0; }
+function buscarUsuario(username) {
+  return db.get('SELECT * FROM users WHERE username = ? COLLATE NOCASE', [String(username || '').trim()]);
+}
+function crearSesion(userId) {
+  const token = crypto.randomBytes(32).toString('hex');
+  const expires = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
+  db.run('INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)', [token, userId, now(), expires]);
+  return token;
+}
+
 function getSession(req) {
   const h = req.headers.authorization || '';
   const token = h.startsWith('Bearer ') ? h.slice(7) : null;
@@ -92,7 +121,10 @@ function getSession(req) {
   return s;
 }
 function requireAuth(req, res, next) {
-  if (!getSession(req)) return res.status(401).json({ error: 'Sesión requerida' });
+  const s = getSession(req);
+  if (!s) return res.status(401).json({ error: 'Sesión requerida' });
+  req.session = s;
+  req.userId = s.user_id;
   next();
 }
 
@@ -164,29 +196,70 @@ const app = express();
 app.use(express.json({ limit: '30mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
-// ---- auth: un solo administrador ----
+// ---- auth: multiusuario (usuario + contraseña) ----
 app.get('/api/auth/estado', (req, res) => {
-  res.json({ tienePassword: !!getSetting('admin_hash'), autenticado: !!getSession(req) });
+  const s = getSession(req);
+  let usuario = null;
+  if (s && s.user_id) { const u = db.get('SELECT username FROM users WHERE id = ?', [s.user_id]); usuario = u ? u.username : null; }
+  const hayUsuarios = contarUsuarios() > 0;
+  res.json({ tienePassword: hayUsuarios, hayUsuarios, autenticado: !!s, usuario });
 });
 app.post('/api/auth/setup', (req, res) => {
-  if (getSetting('admin_hash')) return res.status(400).json({ error: 'La contraseña ya fue creada' });
+  if (contarUsuarios() > 0) return res.status(400).json({ error: 'Ya existe al menos un usuario; el alta de usuarios se hace desde la sección Usuarios' });
+  const username = String(req.body.username || '').trim();
   const pw = String(req.body.password || '');
+  if (!username) return res.status(400).json({ error: 'El usuario es obligatorio' });
   if (pw.length < 6) return res.status(400).json({ error: 'La contraseña debe tener al menos 6 caracteres' });
-  setSetting('admin_hash', hashPassword(pw));
-  res.json({ ok: true });
+  const r = db.run('INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)', [username, hashPassword(pw), now()]);
+  res.json({ ok: true, id: r.lastInsertRowid, username });
 });
 app.post('/api/auth/login', (req, res) => {
-  const stored = getSetting('admin_hash');
-  if (!stored) return res.status(400).json({ error: 'Primero crea la contraseña de administrador' });
-  if (!verifyPassword(String(req.body.password || ''), stored)) return res.status(401).json({ error: 'Contraseña incorrecta' });
-  const token = crypto.randomBytes(32).toString('hex');
-  const expires = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
-  db.run('INSERT INTO sessions (token, created_at, expires_at) VALUES (?, ?, ?)', [token, now(), expires]);
-  res.json({ token });
+  if (contarUsuarios() === 0) return res.status(400).json({ error: 'Primero crea el primer usuario' });
+  const u = buscarUsuario(req.body.username);
+  if (!u || !verifyPassword(String(req.body.password || ''), u.password_hash)) {
+    return res.status(401).json({ error: 'Usuario o contraseña incorrectos' });
+  }
+  res.json({ token: crearSesion(u.id), username: u.username });
 });
 app.post('/api/auth/logout', requireAuth, (req, res) => {
   const token = (req.headers.authorization || '').slice(7);
   db.run('DELETE FROM sessions WHERE token = ?', [token]);
+  res.json({ ok: true });
+});
+
+// ---- usuarios (cualquier usuario autenticado) ----
+app.get('/api/usuarios', requireAuth, (req, res) => {
+  const rows = db.all('SELECT id, username, created_at FROM users ORDER BY username');
+  res.json(rows.map((u) => ({ ...u, soy_yo: u.id === req.userId })));
+});
+app.post('/api/usuarios', requireAuth, (req, res) => {
+  const username = String(req.body.username || '').trim();
+  const pw = String(req.body.password || '');
+  if (!username) return res.status(400).json({ error: 'El usuario es obligatorio' });
+  if (pw.length < 6) return res.status(400).json({ error: 'La contraseña debe tener al menos 6 caracteres' });
+  if (buscarUsuario(username)) return res.status(400).json({ error: 'Ese usuario ya existe' });
+  const r = db.run('INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)', [username, hashPassword(pw), now()]);
+  res.json({ id: Number(r.lastInsertRowid), username, created_at: now() });
+});
+app.delete('/api/usuarios/:id', requireAuth, (req, res) => {
+  const id = Number(req.params.id);
+  const u = db.get('SELECT * FROM users WHERE id = ?', [id]);
+  if (!u) return res.status(404).json({ error: 'Usuario no encontrado' });
+  if (id === req.userId) return res.status(400).json({ error: 'No puedes eliminarte a ti mismo' });
+  if (contarUsuarios() <= 1) return res.status(400).json({ error: 'No se puede eliminar el último usuario' });
+  db.run('DELETE FROM sessions WHERE user_id = ?', [id]);
+  db.run('DELETE FROM users WHERE id = ?', [id]);
+  res.json({ ok: true });
+});
+app.post('/api/usuarios/mi-password', requireAuth, (req, res) => {
+  const u = db.get('SELECT * FROM users WHERE id = ?', [req.userId]);
+  if (!u) return res.status(404).json({ error: 'Usuario no encontrado' });
+  if (!verifyPassword(String(req.body.password_actual || ''), u.password_hash)) {
+    return res.status(401).json({ error: 'La contraseña actual no es correcta' });
+  }
+  const pw = String(req.body.password_nueva || '');
+  if (pw.length < 6) return res.status(400).json({ error: 'La contraseña nueva debe tener al menos 6 caracteres' });
+  db.run('UPDATE users SET password_hash = ? WHERE id = ?', [hashPassword(pw), u.id]);
   res.json({ ok: true });
 });
 

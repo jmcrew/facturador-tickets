@@ -1,6 +1,7 @@
-# Facturador de Tickets — v1
+# Facturador de Tickets — v1.1 (multiusuario)
 
-App web personal, de **un solo usuario administrador** (Jan), para facturar los
+App web personal de Jan, ahora con **varios usuarios** (cada quien con su
+usuario y contraseña; Jan pidió «dos usuarios aunque sea»), para facturar los
 tickets de **sus compras por fuera**. No tiene nada que ver con promotores ni
 con JM Crew Central. Sin servicios pagados: la factura la emite siempre el
 comercio en su portal oficial gratuito; la app organiza, lee, prepara, valida
@@ -18,8 +19,10 @@ npm install
 npm start            # puerto 3200 (o PORT=xxxx npm start)
 ```
 
-- Primera visita: la app pide **crear la contraseña de administrador**
-  (se guarda con hash scrypt + salt, nunca en claro).
+- Primera visita (sin usuarios): la app pide **crear el primer usuario**
+  (usuario + contraseña). La contraseña se guarda con hash scrypt + salt,
+  nunca en claro. Los demás usuarios se crean ya dentro, en la sección
+  **Usuarios**.
 - La base vive en `data/facturador.db` y los archivos (foto del ticket, XML,
   PDF) en `data/uploads/`. Se puede cambiar con la variable `DATA_DIR`.
 
@@ -61,8 +64,16 @@ El flujo normal **no** es entrar a portales a mano:
 
 ## Qué incluye la v1
 
-- Acceso único con contraseña de administrador (hash scrypt, sesiones con
-  token, expiración 30 días).
+- **Multiusuario**: tabla `users` (usuario único + hash scrypt + salt),
+  sesiones con token ligadas al `user_id`, expiración 30 días. Login con
+  usuario + contraseña (401 si el usuario no existe o la contraseña no
+  coincide). Sección **Usuarios**: listar, crear usuarios, eliminar usuarios
+  (prohibido eliminar al último usuario y prohibido eliminarse a uno mismo;
+  al eliminar a alguien se cierran sus sesiones) y cambiar la propia
+  contraseña (pide la actual). **Migración suave**: si la base trae el
+  `admin_hash` del esquema anterior y no hay usuarios, al arrancar se crea
+  el usuario `admin` con ese mismo hash, así el acceso anterior sigue
+  funcionando.
 - **Perfiles fiscales** múltiples (nombre/razón social, RFC, CP, régimen, uso
   CFDI). **Vacíos a propósito**: Jan los captura; no hay datos reales
   precargados.
@@ -104,6 +115,28 @@ El flujo normal **no** es entrar a portales a mano:
 
 Los XML de prueba fueron CFDIs de ejemplo generados localmente (RFC genérico
 de prueba), nunca datos reales.
+
+## Pruebas multiusuario (2026-12-30, v1.1, puerto local 3215/3216, datos desechables)
+
+- Setup sin usuarios crea el **usuario 1** (usuario + contraseña); un segundo
+  setup se rechaza (400). ✔
+- Login usuario 1 OK; contraseña mala → **401**; usuario inexistente →
+  **401**; API sin sesión → 401. ✔
+- Con la sesión del usuario 1 se **crea el usuario 2**; duplicado (aunque
+  cambie mayúsculas) → 400; **login del usuario 2 OK**. ✔
+- Lista de usuarios marca cuál eres tú (`soy_yo`). ✔
+- Eliminarse a uno mismo → 400; eliminar al otro usuario → OK y **sus
+  sesiones quedan cerradas** (su token responde 401). La guarda de «último
+  usuario» está en el servidor (con un solo usuario restante, cualquier
+  intento de borrado queda bloqueado). ✔
+- Cambiar mi contraseña: actual incorrecta → 401; correcta → OK, la vieja
+  deja de entrar (401) y la nueva entra. ✔
+- Regresión: con el nuevo login, crear perfil, crear ticket (nace
+  `en_cola`, límite calculado), cola, resumen, export CSV y página principal
+  (200) funcionan igual. ✔
+- **Migración legacy**: base sembrada solo con `admin_hash` (esquema
+  anterior) → al arrancar se crea el usuario `admin` con ese hash y el login
+  `admin` + contraseña anterior entra; contraseña mala → 401. ✔
 
 ## Pendientes honestos
 
