@@ -1,7 +1,10 @@
 // Facturador de Tickets — app personal, multiusuario (varios usuarios con
 // usuario + contraseña; Jan pidió al menos dos). v1.2: crear un ticket es
-// SOLO subir la foto; Mole lee los datos (comercio, folio, fecha, monto) y
-// los completa después vía PATCH. Nada de captura manual obligatoria.
+// SOLO subir la foto; los datos (comercio, folio, fecha, monto) se leen
+// solos. v2.0: MOTOR AUTOMÁTICO (motor.js) — la app factura sola en cuanto
+// se sube la foto: OCR con Tesseract, extracción de datos, trámite en el
+// portal oficial del comercio (Chromium headless) y validación del CFDI,
+// sin que nadie avise a nadie. Ver README v2.0.
 // Node + Express + SQLite (node:sqlite). Sin servicios pagados: la factura la
 // emite el comercio en su portal oficial gratuito; la app organiza los
 // tickets, prepara los datos fiscales, valida el CFDI (XML) y archiva todo.
@@ -46,6 +49,7 @@ db.run(`CREATE TABLE IF NOT EXISTS tickets (
   bloqueo_motivo TEXT, datos_estado TEXT NOT NULL DEFAULT 'leido', created_at TEXT)`);
 try { db.run('ALTER TABLE tickets ADD COLUMN bloqueo_motivo TEXT'); } catch (e) { /* ya existe */ }
 try { db.run("ALTER TABLE tickets ADD COLUMN datos_estado TEXT NOT NULL DEFAULT 'leido'"); } catch (e) { /* ya existe */ }
+try { db.run('ALTER TABLE tickets ADD COLUMN sucursal TEXT'); } catch (e) { /* ya existe */ }
 
 // Migración v1.2: en el esquema anterior comercio_nombre, fecha_compra y monto
 // eran NOT NULL (había que capturarlos a mano). Ahora el ticket nace solo con
@@ -95,6 +99,7 @@ const CATALOGO = [
   { nombre: 'Farmacias del Ahorro', url: '', plazo_tipo: 'dias', plazo_dias: 30, verificado: 0, nota: 'POR CONFIRMAR la URL del portal. Plazo citado: 30 días naturales desde la compra; se factura con el ITU del ticket.' },
   { nombre: '7-Eleven', url: '', plazo_tipo: 'mes_mas_5', plazo_dias: null, verificado: 0, nota: 'POR CONFIRMAR la URL (sistema Factura Express enlazado desde 7-eleven.com.mx). Plazo: mes de la compra y hasta el día 5 del siguiente.' },
   { nombre: 'Starbucks', url: 'https://alsea.interfactura.com/RegistroDocumento.aspx?opc=Starbucks', plazo_tipo: 'dias', plazo_dias: 30, verificado: 1, nota: 'Portal de Alsea (Interfactura) con la marca Starbucks preseleccionada. 30 días naturales desde el consumo, dentro del mismo año.' },
+  { nombre: 'San Cosme Orgánico', url: 'https://generarcfdi.mx/sancosmeorganico', plazo_tipo: 'fin_mes', plazo_dias: null, verificado: 1, nota: 'Portal impreso en el propio ticket (generarcfdi.mx). El ticket dice: facturación disponible solo en el mes en curso; el número de ticket va después de CHK y la sucursal lleva SOLO el número. Primera factura real lograda el 2026-12-30 (ticket 115815, $261.00). Portal automatizado por el motor v2.0.' },
 ];
 for (const c of CATALOGO) {
   db.run('INSERT OR IGNORE INTO comercios (nombre, url, plazo_tipo, plazo_dias, verificado, nota) VALUES (?, ?, ?, ?, ?, ?)',
@@ -427,12 +432,11 @@ app.patch('/api/tickets/:id', requireAuth, (req, res) => {
 });
 app.delete('/api/tickets/:id', requireAuth, (req, res) => { db.run('DELETE FROM tickets WHERE id = ?', [req.params.id]); res.json({ ok: true }); });
 
-// Subir la factura (XML y/o PDF) y validar el CFDI contra el ticket.
-app.post('/api/tickets/:id/factura', requireAuth, (req, res) => {
-  const t = db.get('SELECT * FROM tickets WHERE id = ?', [req.params.id]);
-  if (!t) return res.status(404).json({ error: 'Ticket no encontrado' });
-  const { xml_base64, pdf_base64 } = req.body;
-  if (!xml_base64 && !pdf_base64) return res.status(400).json({ error: 'Sube al menos el XML o el PDF' });
+// Guarda la factura (XML y/o PDF) de un ticket y valida el CFDI contra el
+// ticket y su perfil. NO cambia el estatus: devuelve las alertas y quien
+// llama decide (la ruta manual marca 'facturado' con alertas visibles, como
+// siempre; el motor automático solo marca 'facturado' si no hay alertas).
+function guardarYValidarFactura(t, { xml_base64, pdf_base64 }) {
   let xmlPath = t.xml_path, pdfPath = t.pdf_path, uuid = t.uuid, alertas = [];
   if (pdf_base64) pdfPath = guardarBase64(pdf_base64, '.pdf');
   if (xml_base64) {
@@ -455,9 +459,20 @@ app.post('/api/tickets/:id/factura', requireAuth, (req, res) => {
     }
     if (!alertas.length && !uuid) alertas.push('No se pudo leer el XML.');
   }
+  db.run('UPDATE tickets SET xml_path = ?, pdf_path = ?, uuid = ?, alerta = ? WHERE id = ?',
+    [xmlPath, pdfPath, uuid, alertas.length ? JSON.stringify(alertas) : null, t.id]);
+  return { alertas, uuid };
+}
+
+// Subir la factura (XML y/o PDF) y validar el CFDI contra el ticket.
+app.post('/api/tickets/:id/factura', requireAuth, (req, res) => {
+  const t = db.get('SELECT * FROM tickets WHERE id = ?', [req.params.id]);
+  if (!t) return res.status(404).json({ error: 'Ticket no encontrado' });
+  const { xml_base64, pdf_base64 } = req.body;
+  if (!xml_base64 && !pdf_base64) return res.status(400).json({ error: 'Sube al menos el XML o el PDF' });
+  guardarYValidarFactura(t, { xml_base64, pdf_base64 });
   const nuevoEstatus = xml_base64 ? 'facturado' : t.estatus;
-  db.run('UPDATE tickets SET xml_path = ?, pdf_path = ?, uuid = ?, alerta = ?, estatus = ? WHERE id = ?',
-    [xmlPath, pdfPath, uuid, alertas.length ? JSON.stringify(alertas) : null, nuevoEstatus, t.id]);
+  db.run('UPDATE tickets SET estatus = ? WHERE id = ?', [nuevoEstatus, t.id]);
   res.json(decorarTicket(db.get('SELECT * FROM tickets WHERE id = ?', [t.id])));
 });
 
@@ -533,6 +548,34 @@ app.post('/api/ocr', requireAuth, (req, res) => {
       if (mFecha) sugerencias.fecha_compra = `${mFecha[3]}-${mFecha[2]}-${mFecha[1]}`;
       res.json({ disponible: true, texto, sugerencias });
     });
+  });
+});
+
+// ---- motor automático (v2.0): factura solo al subirse la foto ----
+// Vive en el mismo proceso; si algo falla al arrancar, la app sigue
+// funcionando sin motor (la cola queda visible para revisión manual).
+let motor = null;
+try {
+  motor = require('./motor').iniciarMotor({
+    db,
+    uploadDir: UPLOAD_DIR,
+    guardarYValidarFactura,
+    calcularDatosEstado,
+    log: (m) => console.log(m),
+  });
+} catch (e) {
+  console.error('El motor automático no pudo arrancar (la app sigue sin él):', e && e.message);
+}
+app.get('/api/motor/estado', requireAuth, async (req, res) => {
+  const motorMod = require('./motor');
+  const [ocr, nav] = await Promise.all([
+    motorMod.tesseractDisponible().catch(() => false),
+    Promise.resolve().then(() => motorMod.navegadorDisponible()).catch(() => ({ playwright: false, chromium: null })),
+  ]);
+  res.json({
+    ...(motor ? motor.estado() : { activo: false, error: 'El motor no arrancó' }),
+    ocr_disponible: ocr,
+    navegador: { playwright_core: nav.playwright, chromium: nav.chromium },
   });
 });
 
