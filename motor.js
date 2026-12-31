@@ -1,4 +1,7 @@
-// Motor automático de facturación (v2.0).
+// Motor automático de facturación (v2.1: lectura reforzada — la foto se
+// preprocesa en Chromium a varias variantes y 3 bandas horizontales y el
+// OCR corre sobre todas, concatenando los textos; al arrancar, los
+// tickets bloqueados por lectura/OCR se reintentan una vez).
 // Decisión de Jan (2026-12-30): la app factura SOLA en cuanto se sube la
 // foto del ticket, sin que nadie avise a nadie, y rápido (minutos, no
 // días). Este worker vive dentro del mismo proceso del servidor: revisa la
@@ -43,7 +46,7 @@ function tesseractDisponible() {
   });
 }
 
-async function ocrFoto(rutaAbs) {
+async function ocrFoto(rutaAbs, psm = 6) {
   const ok = await tesseractDisponible();
   if (!ok) {
     const e = new Error('OCR no disponible en el servidor: falta instalar tesseract-ocr y tesseract-ocr-spa en el servidor.');
@@ -51,8 +54,8 @@ async function ocrFoto(rutaAbs) {
     throw e;
   }
   return new Promise((resolve, reject) => {
-    execFile('tesseract', [rutaAbs, 'stdout', '-l', 'spa+eng', '--psm', '6'],
-      { maxBuffer: 8 * 1024 * 1024, timeout: 120000 }, (err, stdout) => {
+    execFile('tesseract', [rutaAbs, 'stdout', '-l', 'spa+eng', '--psm', String(psm)],
+      { maxBuffer: 8 * 1024 * 1024, timeout: 180000 }, (err, stdout) => {
         if (err) {
           const e = new Error('Tesseract no pudo leer la foto: ' + String(err.message || err).slice(0, 160));
           e.codigo = 'OCR_ERROR';
@@ -61,6 +64,58 @@ async function ocrFoto(rutaAbs) {
         resolve(String(stdout || ''));
       });
   });
+}
+
+// Lectura completa de un ticket (v2.1): la foto se preprocesa con Chromium
+// (preprocesar.js) a variantes —original, grises+contraste ampliada,
+// binarizada adaptativa— y a 3 bandas horizontales con traslape (los
+// tickets son largos y por bandas cada zona se lee en grande). Tesseract
+// corre sobre todas (PSM 6, y PSM 11 sobre la variante B) y los textos se
+// CONCATENAN: la extracción trabaja sobre el texto unido y aprovecha lo
+// que se haya leído en cualquier pasada. Si el preproceso no está
+// disponible (sin Chromium), se cae a leer la foto original en dos PSM.
+async function ocrTicket(rutaFoto, log = () => {}) {
+  const ok = await tesseractDisponible();
+  if (!ok) {
+    const e = new Error('OCR no disponible en el servidor: falta instalar tesseract-ocr y tesseract-ocr-spa en el servidor.');
+    e.codigo = 'OCR_NO_DISPONIBLE';
+    throw e;
+  }
+  const { generarVariantes, limpiarVariantes } = require('./preprocesar');
+  let gen = null;
+  try {
+    gen = await generarVariantes(rutaFoto);
+  } catch (e) {
+    log('motor: preproceso de la foto no disponible (' + String((e && e.message) || e).slice(0, 140) + '); se lee la foto original.');
+  }
+  const textos = [];
+  if (gen) {
+    try {
+      const plan = [
+        ['A', 6], ['B', 6], ['B', 11], ['C', 6],
+        ['BANDA_SUPERIOR', 6], ['BANDA_CENTRO', 6], ['BANDA_INFERIOR', 6],
+        ['BANDA_SUPERIOR_BIN', 6], ['BANDA_CENTRO_BIN', 6], ['BANDA_INFERIOR_BIN', 6],
+      ];
+      for (const [clave, psm] of plan) {
+        const v = gen.variantes.find((x) => x.clave === clave);
+        if (!v) continue;
+        try {
+          const t = await ocrFoto(v.ruta, psm);
+          if (t && t.trim()) textos.push(t);
+        } catch (e) {
+          log(`motor: OCR de la variante ${clave} (PSM ${psm}) falló: ` + String((e && e.message) || e).slice(0, 120));
+        }
+      }
+      log(`motor: lectura multipasada lista (${textos.length} textos unidos, foto ${gen.ancho}x${gen.alto}).`);
+    } finally {
+      limpiarVariantes(gen);
+    }
+  }
+  if (!textos.length) {
+    textos.push(await ocrFoto(rutaFoto, 6));
+    try { textos.push(await ocrFoto(rutaFoto, 11)); } catch (e) { /* con la pasada 6 basta */ }
+  }
+  return textos.filter(Boolean).join('\n');
 }
 
 // --------------------------- perfil fiscal --------------------------------
@@ -169,6 +224,20 @@ function iniciarMotor(ctx) {
   }
   // Retomar tickets que quedaron 'procesando' por un reinicio a media tarea.
   try { db.run("UPDATE tickets SET estatus = 'en_cola' WHERE estatus = 'procesando'"); } catch (e) { /* tabla aún no lista */ }
+  // Reintento de lectura al arrancar (v2.1): los tickets bloqueados por un
+  // motivo de LECTURA/OCR (comercio no identificado, datos que el OCR no
+  // logró leer, OCR no disponible, error de Tesseract) regresan a la cola
+  // UNA vez por arranque del motor, para que el pipeline nuevo (variantes
+  // + bandas + comparación tolerante) los vuelva a intentar con la misma
+  // foto. Los bloqueos de otro tipo (portal no automatizado, captcha,
+  // rechazo del portal, sin foto…) NO se reintentan solos.
+  try {
+    const cand = db.all("SELECT id FROM tickets WHERE estatus = 'bloqueado' AND (bloqueo_motivo LIKE '%OCR%' OR bloqueo_motivo LIKE '%Tesseract%')");
+    for (const t of cand) {
+      db.run("UPDATE tickets SET estatus = 'en_cola', bloqueo_motivo = NULL, datos_estado = 'pendiente_lectura' WHERE id = ?", [t.id]);
+    }
+    if (cand.length) log(`motor: ${cand.length} ticket(s) bloqueado(s) por lectura regresan a la cola para reintentarse: ${cand.map((t) => t.id).join(', ')}.`);
+  } catch (e) { /* tabla aún no lista */ }
 
   function bloquear(id, motivo) {
     db.run("UPDATE tickets SET estatus = 'bloqueado', bloqueo_motivo = ? WHERE id = ?", [motivo, id]);
@@ -186,7 +255,7 @@ function iniciarMotor(ctx) {
         if (!rutaFoto || !fs.existsSync(rutaFoto)) {
           return bloquear(actual.id, 'El ticket no tiene foto guardada: no hay nada que leer.');
         }
-        const texto = await ocrFoto(rutaFoto);
+        const texto = await ocrTicket(rutaFoto, log);
         const datos = extraerDatosTicket(texto, db.all('SELECT * FROM comercios ORDER BY nombre'));
         const sets = [], vals = [];
         if (datos.comercio) { sets.push('comercio_id = ?', 'comercio_nombre = ?'); vals.push(datos.comercio.id, datos.comercio.nombre); }
@@ -291,4 +360,4 @@ function iniciarMotor(ctx) {
   return { estado: () => estado, detener: () => clearInterval(timer), procesarTicket };
 }
 
-module.exports = { iniciarMotor, resolverPerfil, tesseractDisponible, navegadorDisponible: generarcfdi.navegadorDisponible };
+module.exports = { iniciarMotor, resolverPerfil, tesseractDisponible, ocrTicket, navegadorDisponible: generarcfdi.navegadorDisponible };

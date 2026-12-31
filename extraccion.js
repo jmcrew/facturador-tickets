@@ -1,4 +1,7 @@
-// Extracción de datos de un ticket a partir del texto OCR (v2.0).
+// Extracción de datos de un ticket a partir del texto OCR (v2.1: la
+// identificación del comercio tolera ruido de OCR — confusiones típicas y
+// distancia de edición corta en hosts/rutas/palabras largas; folio, total
+// y fecha siguen estrictos).
 // Funciones puras, sin dependencias: reciben el texto que devolvió Tesseract
 // y el catálogo de comercios de la app, y devuelven lo que se pudo leer con
 // confianza. Lo que no se puede leer NO se inventa: queda en `faltantes` y el
@@ -19,6 +22,67 @@ function normalizar(texto) {
 // o símbolos raros ("generarcfdi .mx/sancºsmeorgam co").
 function pegar(textoNorm) {
   return String(textoNorm || '').replace(/[^A-Z0-9./]/g, '');
+}
+
+// --- Comparación tolerante (v2.1) -----------------------------------------
+// SOLO se usa para identificar el COMERCIO (hosts/rutas del catálogo y
+// palabras clave largas). El OCR confunde caracteres parecidos, así que al
+// comparar se normalizan las confusiones típicas (0↔O, 1↔L, 5↔S, º→O) y se
+// acepta una distancia de edición corta en textos largos. Folio, total y
+// fecha NO pasan por aquí: se quedan estrictos, porque un dígito mal leído
+// en un monto o un folio es una factura equivocada.
+function normalizarConfusiones(s) {
+  return String(s || '')
+    .replace(/0/g, 'O')
+    .replace(/1/g, 'L')
+    .replace(/5/g, 'S')
+    .replace(/º/g, 'O');
+}
+
+// Distancia de Levenshtein con tope: si la distancia pasa de maxDist se
+// deja de calcular y se devuelve maxDist + 1 (solo importa saber si el
+// texto está "cerca").
+function distanciaEdicion(a, b, maxDist) {
+  a = String(a || ''); b = String(b || '');
+  if (Math.abs(a.length - b.length) > maxDist) return maxDist + 1;
+  let prev = new Array(b.length + 1);
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    const cur = new Array(b.length + 1);
+    cur[0] = i;
+    let minFila = cur[0];
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (cur[j] < minFila) minFila = cur[j];
+    }
+    if (minFila > maxDist) return maxDist + 1;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+// ¿Aparece `patron` en `texto` permitiendo hasta maxDist errores de OCR?
+// Prueba ventanas del texto del largo del patrón (± maxDist) y compara.
+function contieneAproximado(texto, patron, maxDist) {
+  texto = String(texto || ''); patron = String(patron || '');
+  if (!patron) return false;
+  if (maxDist <= 0) return texto.includes(patron);
+  if (texto.includes(patron)) return true;
+  const L = patron.length;
+  for (let i = 0; i < texto.length; i++) {
+    for (let len = Math.max(1, L - maxDist); len <= L + maxDist && i + len <= texto.length; len++) {
+      if (distanciaEdicion(texto.slice(i, i + len), patron, maxDist) <= maxDist) return true;
+    }
+  }
+  return false;
+}
+
+// Errores tolerados según el largo del patrón: textos cortos no se aflojan
+// (cualquiera se parece a cualquiera); los largos aguantan 1–2 errores.
+function tolerancia(largo) {
+  if (largo >= 10) return 2;
+  if (largo >= 6) return 1;
+  return 0;
 }
 
 // Palabras clave por comercio (además del nombre). La clave es el nombre
@@ -70,9 +134,49 @@ function identificarComercio(textoNorm, comercios) {
     }
   }
   if (porUrl) return porUrl;
+
+  // v2.1 — URL con ruido de OCR: la ruta del portal impresa en el ticket
+  // ("sancosmeorgamco" por "sancosmeorganico") o el host se aceptan con
+  // distancia de edición corta, comparando con las confusiones típicas ya
+  // normalizadas (0→O, 1→L, 5→S). Las rutas son largas y únicas por
+  // comercio, así que una coincidencia cercana sigue siendo señal fuerte.
+  const pegadoConf = normalizarConfusiones(pegado);
+  const infoUrl = (comercios || []).map((c) => {
+    if (!c.url) return null;
+    try {
+      const u = new URL(c.url);
+      return {
+        c,
+        host: normalizarConfusiones(u.hostname.toUpperCase().replace(/[^A-Z0-9.]/g, '')),
+        ruta: normalizarConfusiones(u.pathname.toUpperCase().replace(/[^A-Z0-9]/g, '')),
+      };
+    } catch (e) { return null; }
+  }).filter(Boolean);
+  for (const i of infoUrl) {
+    if (i.ruta && contieneAproximado(pegadoConf, i.ruta, tolerancia(i.ruta.length))) return i.c;
+  }
+  for (const i of infoUrl) {
+    if (!i.host) continue;
+    const mismoHost = infoUrl.filter((x) => x.host === i.host);
+    if (mismoHost.length === 1 && contieneAproximado(pegadoConf, i.host, tolerancia(i.host.length))) return i.c;
+  }
+
+  // Palabras clave: exactas primero (también sobre el texto con las
+  // confusiones normalizadas, para cazar "SAN C0SME" o "WA1MART")…
+  const textoConf = normalizarConfusiones(textoNorm).replace(/\n/g, ' ');
   for (const c of comercios || []) {
     const claves = PALABRAS_CLAVE[c.nombre] || palabrasDeNombre(c.nombre);
     if (claves.some((k) => textoNorm.includes(k))) return c;
+    if (claves.some((k) => textoConf.includes(normalizarConfusiones(k)))) return c;
+  }
+  // …y al final, palabras clave LARGAS con distancia corta ("SANCOSME"
+  // leído como "SANCOSNE" y similares).
+  for (const c of comercios || []) {
+    const claves = PALABRAS_CLAVE[c.nombre] || palabrasDeNombre(c.nombre);
+    for (const k of claves) {
+      const kc = normalizarConfusiones(k);
+      if (kc.replace(/ /g, '').length >= 7 && contieneAproximado(textoConf, kc, tolerancia(kc.length))) return c;
+    }
   }
   return null;
 }
@@ -112,13 +216,16 @@ function extraerFecha(t) {
 }
 
 function extraerFolio(t) {
+  // Los patrones de folio numérico llevan (?![0-9A-Z]) al final: si el
+  // número viene pegado a una letra ("CHK 11581S"), NO se acepta el pedazo
+  // numérico — un folio truncado podría casar con otro ticket real.
   const patrones = [
-    /\bCHK\s*[:#]?\s*(\d{4,})/,                 // San Cosme y restaurantes: "CHK 115815"
-    /\bITU\s*[:#]?\s*(\d{10,})/,                // Office Depot / Farmacias del Ahorro
-    /\bTC\s*#\s*(\d{4,})/,                      // Walmart / Sam's: "TC# ..."
-    /\bTICKET\s*(?:NO\.?|NUM\.?|NUMERO|#)?\s*[:#]?\s*(\d{4,})/,
+    /\bCHK\s*[:#]?\s*(\d{4,})(?![0-9A-Z])/,                 // San Cosme y restaurantes: "CHK 115815"
+    /\bITU\s*[:#]?\s*(\d{10,})(?![0-9A-Z])/,                // Office Depot / Farmacias del Ahorro
+    /\bTC\s*#\s*(\d{4,})(?![0-9A-Z])/,                      // Walmart / Sam's: "TC# ..."
+    /\bTICKET\s*(?:NO\.?|NUM\.?|NUMERO|#)?\s*[:#]?\s*(\d{4,})(?![0-9A-Z])/,
     /\bFOLIO\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{3,})/,
-    /\bNO\.?\s*DE\s*TICKET\s*[:#]?\s*(\d{4,})/,
+    /\bNO\.?\s*DE\s*TICKET\s*[:#]?\s*(\d{4,})(?![0-9A-Z])/,
   ];
   for (const re of patrones) {
     const m = t.match(re);
@@ -188,4 +295,4 @@ function extraerDatosTicket(textoCrudo, comercios) {
   };
 }
 
-module.exports = { extraerDatosTicket, normalizar, identificarComercio, extraerFecha, extraerFolio, extraerTotal, extraerSucursal };
+module.exports = { extraerDatosTicket, normalizar, identificarComercio, extraerFecha, extraerFolio, extraerTotal, extraerSucursal, normalizarConfusiones, distanciaEdicion, contieneAproximado, tolerancia };

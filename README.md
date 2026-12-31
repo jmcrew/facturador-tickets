@@ -1,4 +1,4 @@
-# Facturador de Tickets — v2.0 (motor automático: la app factura sola)
+# Facturador de Tickets — v2.1 (motor automático: la app factura sola; lectura reforzada)
 
 App web personal de Jan, multiusuario (cada quien con su usuario y
 contraseña; Jan pidió «dos usuarios aunque sea»), para facturar los tickets
@@ -18,6 +18,23 @@ headless, descarga el XML/PDF, lo valida con el validador CFDI de la app y
 solo entonces marca el ticket `facturado`. Todo fallo deja el ticket en
 `bloqueado` con el motivo real, visible en la app — ningún ticket se pierde
 en silencio. Detalle y límites en la sección «Motor automático v2.0».
+
+**Cambio v2.1 (2026-12-30): lectura reforzada del ticket COMPLETO.** En
+producción el motor tomaba los tickets pero Tesseract, sobre la foto tal
+cual, no identificaba ni el comercio en fotos arrugadas con sombras y los
+bloqueaba. Ahora la foto se **preprocesa en Chromium** (`preprocesar.js`)
+a 9 imágenes —original; grises+contraste ampliada; binarizada adaptativa;
+y el ticket partido en **3 bandas horizontales con traslape** (0–40 %,
+30–70 %, 60–100 % del alto, 2x, porque en la foto completa los extremos
+pierden resolución), cada banda también binarizada de bloque fino para
+las sombras duras— y Tesseract corre sobre **todas** (PSM 6, y PSM 11 en
+la variante B), **concatenando los textos** antes de extraer. Además, la
+identificación del comercio ahora tolera el ruido típico del OCR
+(confusiones 0↔O, 1↔L, 5↔S y distancia de edición corta, **solo** en
+hosts/rutas del catálogo y palabras clave largas; folio, total y fecha se
+quedan estrictos). Y al arrancar, el motor **reintenta una vez** los
+tickets bloqueados por motivos de lectura/OCR. Detalle en «Motor
+automático v2.1» y resultados en «Pruebas v2.1».
 
 **Corrección v1.2 (queja real de Jan, 2026-12-30):** crear un ticket pedía
 capturar a mano comercio, folio, fecha y monto — eso era hacerlo él mismo y
@@ -114,9 +131,10 @@ Detalles de la API para el procesamiento (motor v2.0 y respaldo manual):
   se reconstruye sin esos `NOT NULL` y con la columna `datos_estado`,
   conservando todos los tickets (los viejos quedan como `leido`).
 
-### Motor automático v2.0 (construido)
+### Motor automático v2.0 (construido) + lectura reforzada v2.1
 
-Archivos: `motor.js` (worker), `extraccion.js` (OCR → datos, funciones
+Archivos: `motor.js` (worker), `preprocesar.js` (variantes y bandas de la
+foto, v2.1), `extraccion.js` (OCR → datos, funciones
 puras probadas por separado), `portales/index.js` (registro de portales) y
 `portales/generarcfdi.js` (primer portal automatizado). El motor arranca
 con el servidor (si falla al arrancar, la app sigue funcionando sin él) y
@@ -128,20 +146,48 @@ OCR disponible, playwright-core/Chromium encontrados y contadores.
   (el Droplet es de 1 GB de RAM). Solo toma tickets `en_cola`; al arrancar
   regresa a `en_cola` los que hayan quedado `procesando` por un reinicio.
   Se apaga con `MOTOR_ACTIVO=0`.
-- **OCR**: binario `tesseract` del sistema vía `child_process`
-  (`tesseract foto stdout -l spa+eng --psm 6`). Si el binario no existe,
-  el ticket queda `bloqueado` con el motivo exacto «OCR no disponible en
-  el servidor: falta instalar tesseract-ocr y tesseract-ocr-spa en el
+- **Reintento de lectura al arrancar (v2.1)**: al iniciar, los tickets
+  `bloqueado` cuyo motivo sea de **lectura/OCR** («OCR no disponible…»,
+  «Tesseract no pudo leer…», «No se pudo identificar el comercio…», «El
+  OCR no logró leer con confianza…») regresan a `en_cola` con
+  `datos_estado='pendiente_lectura'` para reintentarse **una vez por
+  arranque** con el pipeline nuevo. Los bloqueos de otro tipo (portal no
+  automatizado, captcha, rechazo del portal, sin foto) NO se reintentan
+  solos. El arranque lo anuncia en el log («N ticket(s) bloqueado(s) por
+  lectura regresan a la cola para reintentarse»).
+- **OCR multipasada (v2.1)**: antes de Tesseract, la foto se preprocesa
+  con el Chromium headless del propio motor (`preprocesar.js`, canvas):
+  **A** original; **B** grises + contraste, ampliada hasta 2x; **C**
+  binarizada con umbral adaptativo de bloque grueso; **3 bandas
+  horizontales con traslape** del ticket completo (superior 0–40 %,
+  centro 30–70 %, inferior 60–100 % del alto; grises + contraste, 2x) y
+  las mismas 3 bandas **binarizadas de bloque fino** (`_BIN`: media local
+  en bloques de ~1/60 del ancho — sigue los bordes de la sombra dura que
+  parte el papel; en pruebas fue la única versión que leyó bien la fecha
+  bajo la sombra). Tesseract (binario del sistema, `spa+eng`) corre sobre
+  las 9 imágenes —PSM 6 en todas y PSM 11 además en B— y los textos se
+  **concatenan**: la extracción aprovecha lo leído en cualquier pasada.
+  Si el preproceso no está disponible (sin Chromium), se lee la foto
+  original en PSM 6 y 11. Si el binario `tesseract` no existe, el ticket
+  queda `bloqueado` con el motivo exacto «OCR no disponible en el
+  servidor: falta instalar tesseract-ocr y tesseract-ocr-spa en el
   servidor».
 - **Extracción** (`extraccion.js`): identifica el comercio primero por la
   **URL del portal impresa en el ticket** (host + ruta, tolerante a
   espacios y símbolos del OCR) y luego por palabras clave del catálogo;
-  folio por patrones (`CHK`, `ITU`, `TC#`, «Ticket», «Folio»); fecha en
-  formatos `DD/MM/AAAA`, `AAAA-MM-DD` y con mes en letras (`17 Dec'26`);
-  total por línea `TOTAL` (sin casar `SUBTOTAL`), `IMPORTE` o `PAGADO`;
-  sucursal por `Sucursal N`. Lo que no se lea con confianza **no se
-  inventa**: el ticket queda `bloqueado` («El OCR no logró leer con
-  confianza el ticket (falta: …)»).
+  **desde v2.1** la comparación de comercio además normaliza las
+  confusiones típicas (0→O, 1→L, 5→S, º→O) y acepta distancia de edición
+  corta (1 error en textos de 6–9 caracteres, 2 en los de 10+) en la ruta
+  y el host del catálogo y en palabras clave largas (p. ej. la ruta real
+  leída «sancosmeorgamco» casa con «sancosmeorganico»). Folio por
+  patrones (`CHK`, `ITU`, `TC#`, «Ticket», «Folio») — con guarda v2.1:
+  si el número viene pegado a una letra («CHK 11581S») no se acepta el
+  pedazo numérico; fecha en formatos `DD/MM/AAAA`, `AAAA-MM-DD` y con
+  mes en letras (`17 Dec'26`); total por línea `TOTAL` (sin casar
+  `SUBTOTAL`), `IMPORTE` o `PAGADO`; sucursal por `Sucursal N`. Folio,
+  total y fecha **no** pasan por la comparación tolerante: lo que no se
+  lea con confianza **no se inventa** y el ticket queda `bloqueado` («El
+  OCR no logró leer con confianza el ticket (falta: …)»).
 - **Perfil fiscal activo**: el del ticket; si no trae, el único perfil de
   la app; si no hay ninguno, el motor crea el perfil desde el JSON
   operativo `datos/perfil-fiscal-jmcrew.json` y liga el ticket a él. El
@@ -199,10 +245,17 @@ apt install libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
 #### Límites honestos del motor
 
 - **La calidad de la foto manda**: con la foto real del ticket de San
-  Cosme (arrugada, con sombras), el OCR crudo de Tesseract leyó bien el
-  comercio (por la URL impresa) pero **no** el folio, la fecha ni el
-  total; en ese caso el motor bloquea el ticket con el motivo, no inventa
-  datos. Fotos planas y bien iluminadas se leen completas (ver pruebas).
+  Cosme (arrugada, con la sombra de la mano partiendo la fecha), el OCR
+  crudo de una sola pasada solo leyó el comercio. La v2.1 (multipasada
+  con bandas) recupera además folio y sucursal con el OCR local de
+  pruebas (Tesseract.js/WASM); la fecha y el total de **esa** foto no se
+  lograron con WASM —el año se pierde tras la sombra y la línea del total
+  nunca salió con palabra clave y monto juntos—, así que el ticket queda
+  bloqueado con el motivo, sin inventar datos. En el servidor el OCR es
+  el Tesseract nativo 5.3.4 (más fuerte que el WASM local y sin el
+  timeout que aquí sufrió la variante C), pero la primera corrida real
+  con un ticket nuevo sigue pendiente de verificar tras el despliegue.
+  Fotos planas y bien iluminadas se leen completas (ver pruebas).
 - Solo **generarcfdi.mx** está automatizado; los demás portales quedan en
   «portal aún no automatizado» hasta construir su módulo.
 - Un portal con **captcha** no se puede automatizar: queda bloqueado con
@@ -250,6 +303,52 @@ apt install libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
   suelta sigue existiendo. En esta máquina de desarrollo **tesseract NO
   está instalado** (verificado): sin él, el motor bloquea cada ticket con
   el motivo de OCR, como debe ser.
+
+## Pruebas v2.1 — lectura reforzada (2026-12-30, local; SIN despliegue)
+
+Banco de pruebas con OCR **real** vía shim (Tesseract.js/WASM spa+eng,
+porque esta máquina no tiene el binario apt) y Chromium headless local.
+La foto de todas las pruebas es la **real** del ticket de San Cosme
+(arrugada, con sombras).
+
+- **(a) Variantes y bandas**: `generarVariantes` produjo las 9 imágenes
+  en Chromium headless desde la foto real (1200×1600): A 1200×1600;
+  B y C 2400×3200; bandas 2400×1280 ×6 (3 de grises+contraste y 3 _BIN).
+  Las bandas quedaron guardadas como evidencia en el banco de pruebas;
+  revisadas a ojo: la inferior muestra la URL del portal nítida y la
+  superior deja ver la sombra dura que cruza la fecha.
+- **(b) Extracción sobre el texto unido**: línea base v2.0 (foto
+  original, una pasada PSM 6, 1,266 caracteres): solo comercio. Con el
+  pipeline v2.1 (10 pasadas, 9 textos unidos —la variante C excedió el
+  timeout local de 180 s bajo WASM y se saltó, como está diseñado—,
+  10,927 caracteres): **comercio ✓, folio 115815 ✓, sucursal 3 ✓**;
+  fecha y total ✗ con WASM (ver «Límites honestos»). Experimento previo
+  que motivó las bandas _BIN: la banda superior binarizada de bloque
+  fino fue la única pasada que leyó «17 Dec» (día y mes) bajo la sombra.
+- **(c) Comparador tolerante (unitarias, 22/22)**: ruta real ruidosa
+  («sancosmeorgamco»), host con m→rn, palabras clave con 0/1/5
+  («C0SME», «WA1MART», «AH0RR0») identifican el comercio correcto; los
+  negativos no inventan comercio (OXXO/Soriana no se confunden); folio
+  con letra pegada no se acepta, fecha imposible no se acepta, total con
+  letra no se acepta.
+- **(d) Regresión del ciclo completo**: con el shim de regresión de
+  v2.0 (transcripción fiel; el OCR real es la prueba b), la app + motor
+  v2.1 + portal espejo marcaron el ticket **facturado** con los valores
+  exactos (folio 115815, sucursal «3», total 261.00, fecha 2026-12-17,
+  régimen 626, uso G03, correo de Jessica) y el UUID real; Walmart quedó
+  bloqueado «portal aún no automatizado». El log muestra la lectura
+  multipasada (10 textos unidos) corriendo en el flujo nuevo.
+- **(e) Reintento al arranque**: fase 1 sin `tesseract` → ticket
+  bloqueado «OCR no disponible…»; al rearrancar con OCR, el motor lo
+  reencoló solo (log: «1 ticket(s) bloqueado(s) por lectura regresan a
+  la cola para reintentarse») y terminó **facturado** (con el shim de
+  regresión). Repetido con el OCR **real** (WASM): el reencolado y el
+  reproceso ocurrieron igual —el ticket guardó comercio/folio/sucursal
+  leídos— y quedó bloqueado con el motivo honesto «El OCR no logró leer
+  con confianza el ticket (falta: fecha de compra, total)».
+- **Pendiente en el servidor** (no probado aquí): la primera corrida
+  contra el portal real con el pipeline v2.1 y el Tesseract nativo, tras
+  el despliegue.
 
 ## Pruebas v2.0 — motor automático (2026-12-30, local; el despliegue NO se hizo en esta tarea)
 
