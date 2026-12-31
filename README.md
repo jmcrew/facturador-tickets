@@ -1,4 +1,4 @@
-# Facturador de Tickets — v1.4 (obturador con el logo JM Crew en 4 pedazos)
+# Facturador de Tickets — v1.5 (sin efecto de obturador)
 
 App web personal de Jan, multiusuario (cada quien con su usuario y
 contraseña; Jan pidió «dos usuarios aunque sea»), para facturar los tickets
@@ -12,21 +12,16 @@ capturar a mano comercio, folio, fecha y monto — eso era hacerlo él mismo y
 no es lo que pidió. Ahora crear un ticket es **SOLO subir la foto**; todo lo
 demás lo genera el sistema.
 
-**Cambio v1.4 (pedido y corrección final de Jan, 2026-12-30):** al
-tomar/elegir la foto de un ticket, la app muestra un **obturador hecho con
-el logo oficial de JM Crew partido en 4 pedazos** (`public/logo-jmcrew.png`,
-copia exacta del asset oficial `jmcrew-logo-transparente.png`, sin
-redibujar). Los 4 cuadrantes del logo (cada uno un div con el logo de fondo
-recortado a su cuadrante: `background-size: 200% 200%` +
-`background-position` por esquina) entran desde fuera como las hojas del
-obturador cerrándose, **se juntan al centro y FORMAN el logo completo**;
-pausa breve con el logo formado; luego los pedazos se separan como
-obturador que se abre y el logo desaparece. **SIN flash** (Jan lo quitó
-expresamente). Duración total **1 s**, overlay con `pointer-events: none`
-(no bloquea: la lectura de la foto y la vista previa siguen en paralelo),
-se dispara en el handler compartido `alElegirFoto` y respeta
-`prefers-reduced-motion` (con esa preferencia activa el efecto no se
-muestra). Solo frontend (`public/`), sin cambios en el servidor.
+**Cambio v1.5 (decisión de Jan, 2026-12-30):** se **QUITÓ por completo**
+el efecto de obturador de la v1.4 — Jan lo vio en la app y lo rechazó
+(«se ve bien culero… quita esa madre, nada más que tomo la foto ya»). La
+app queda como en la v1.3: al tomar/elegir la foto **solo aparece la vista
+previa y se guarda, sin ninguna animación**. Se eliminaron el overlay
+`#obturador` del HTML, todos los estilos del obturador en `style.css`, la
+función `dispararObturador()` y su invocación en `app.js`, y el archivo
+`public/logo-jmcrew.png` (ya no se usaba en ninguna otra parte). Los
+botones «Tomar foto» / «Subir archivo» quedaron intactos. Solo frontend
+(`public/`), sin cambios en el servidor.
 
 **Cambio v1.3 (pedido de Jan, 2026-12-30):** en «Nuevo ticket» la foto se
 elige con DOS botones grandes, pensados para tablet/teléfono: **«📷 Tomar
@@ -154,28 +149,20 @@ Detalles de la API para el procesador (Mole):
   los tickets la hace Mole. En esta máquina **tesseract NO está
   instalado** (verificado).
 
-## Pruebas v1.4 — obturador con el logo en 4 pedazos (2026-12-30, servidor local puerto 3221, DATA_DIR desechable)
+## Pruebas v1.5 — sin efecto de obturador (2026-12-30, servidor local puerto 3223, DATA_DIR desechable)
 
-- `/`, `/app.js`, `/style.css` y `/logo-jmcrew.png` servidos → **200**. ✔
-- El logo servido es **idéntico al asset oficial**: md5
-  `04bd1cedf219f3245168b9cded37f01a` = el de
-  `~/workspace/your_files/jmcrew-logo-transparente.png`. ✔
-- HTML servido: overlay `#obturador` con `.obturador-logo4` y **exactamente
-  los 4 pedazos** (`pedazo-tl`, `pedazo-tr`, `pedazo-bl`, `pedazo-br`). ✔
-- CSS servido: existe `@keyframes obturador-pedazo` (pedazos entran →
-  forman el logo entre 35%–58% → se separan), el recorte por cuadrante
-  (`background-size: 200% 200%`, `background-position` por esquina,
-  dirección de entrada `--dx`/`--dy` por pedazo), la guarda
-  `prefers-reduced-motion`, y **ya no queda nada del diseño anterior**
-  (`obturador-iris`: 0 apariciones). **Sin flash**: la única mención de la
-  palabra en `public/` es «SIN flash». ✔
-- JS servido: `dispararObturador()` está definida y **se invoca dentro de
-  `alElegirFoto`** (justo tras elegir foto, antes de leerla), con guarda de
-  `prefers-reduced-motion` y ocultado a los 1050 ms. Sintaxis verificada
-  con `node --check`. ✔
-- Servidor de prueba apagado al terminar. La animación en sí (movimiento)
-  no se puede verificar sin un navegador/dispositivo real; se verificó el
-  código servido completo.
+- `/`, `/app.js` y `/style.css` servidos → **200**. ✔
+- `/logo-jmcrew.png` → **404** (archivo eliminado; ya no se usaba en
+  ninguna otra parte, verificado con grep en todo el código). ✔
+- La palabra **«obturador»: 0 apariciones** en el código servido (`/`,
+  `/app.js`, `/style.css`) y en el código fuente de `public/`. También
+  desaparecieron `dispararObturador`, `pedazo` y `logo-jmcrew` del código.
+  ✔
+- Comportamiento de vuelta a v1.3: `alElegirFoto` solo lee el archivo y
+  muestra la vista previa; los botones «📷 Tomar foto»
+  (`capture="environment"`, 1 aparición en el HTML) y «📁 Subir archivo»
+  quedaron intactos. Sintaxis de `app.js` verificada con `node --check`. ✔
+- Servidor de prueba apagado al terminar y DATA_DIR desechable eliminado.
 
 ## Pruebas v1.3 — cámara o archivo (2026-12-30, servidor local puerto 3219, DATA_DIR desechable)
 
