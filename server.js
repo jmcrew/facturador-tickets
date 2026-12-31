@@ -36,7 +36,8 @@ db.run(`CREATE TABLE IF NOT EXISTS users (
 try { db.run('ALTER TABLE sessions ADD COLUMN user_id INTEGER'); } catch (e) { /* ya existe */ }
 db.run(`CREATE TABLE IF NOT EXISTS perfiles (
   id INTEGER PRIMARY KEY AUTOINCREMENT, nombre TEXT NOT NULL, rfc TEXT NOT NULL,
-  cp TEXT, regimen TEXT, uso_cfdi TEXT, created_at TEXT)`);
+  cp TEXT, regimen TEXT, uso_cfdi TEXT, correo TEXT, created_at TEXT)`);
+try { db.run('ALTER TABLE perfiles ADD COLUMN correo TEXT'); } catch (e) { /* ya existe */ }
 db.run(`CREATE TABLE IF NOT EXISTS comercios (
   id INTEGER PRIMARY KEY AUTOINCREMENT, nombre TEXT UNIQUE NOT NULL, url TEXT,
   plazo_tipo TEXT NOT NULL DEFAULT 'dias', plazo_dias INTEGER,
@@ -312,16 +313,16 @@ app.post('/api/usuarios/mi-password', requireAuth, (req, res) => {
 // ---- perfiles fiscales ----
 app.get('/api/perfiles', requireAuth, (req, res) => res.json(db.all('SELECT * FROM perfiles ORDER BY nombre')));
 app.post('/api/perfiles', requireAuth, (req, res) => {
-  const { nombre, rfc, cp, regimen, uso_cfdi } = req.body;
+  const { nombre, rfc, cp, regimen, uso_cfdi, correo } = req.body;
   if (!nombre || !rfc) return res.status(400).json({ error: 'Nombre y RFC son obligatorios' });
-  const r = db.run('INSERT INTO perfiles (nombre, rfc, cp, regimen, uso_cfdi, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-    [nombre, String(rfc).toUpperCase().trim(), cp || '', regimen || '', uso_cfdi || '', now()]);
+  const r = db.run('INSERT INTO perfiles (nombre, rfc, cp, regimen, uso_cfdi, correo, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [nombre, String(rfc).toUpperCase().trim(), cp || '', regimen || '', uso_cfdi || '', correo || '', now()]);
   res.json(db.get('SELECT * FROM perfiles WHERE id = ?', [r.lastInsertRowid]));
 });
 app.put('/api/perfiles/:id', requireAuth, (req, res) => {
-  const { nombre, rfc, cp, regimen, uso_cfdi } = req.body;
-  db.run('UPDATE perfiles SET nombre = ?, rfc = ?, cp = ?, regimen = ?, uso_cfdi = ? WHERE id = ?',
-    [nombre, String(rfc || '').toUpperCase().trim(), cp || '', regimen || '', uso_cfdi || '', req.params.id]);
+  const { nombre, rfc, cp, regimen, uso_cfdi, correo } = req.body;
+  db.run('UPDATE perfiles SET nombre = ?, rfc = ?, cp = ?, regimen = ?, uso_cfdi = ?, correo = ? WHERE id = ?',
+    [nombre, String(rfc || '').toUpperCase().trim(), cp || '', regimen || '', uso_cfdi || '', correo || '', req.params.id]);
   res.json(db.get('SELECT * FROM perfiles WHERE id = ?', [req.params.id]));
 });
 app.delete('/api/perfiles/:id', requireAuth, (req, res) => { db.run('DELETE FROM perfiles WHERE id = ?', [req.params.id]); res.json({ ok: true }); });

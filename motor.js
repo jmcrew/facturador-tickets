@@ -207,12 +207,13 @@ function codigoUso(texto) {
 }
 
 // Perfil fiscal activo: el del ticket; si no trae, el único perfil de la
-// app; y como respaldo/complemento, el JSON operativo
-// datos/perfil-fiscal-jmcrew.json (de ahí sale también el correo de
-// entrega, que la tabla de perfiles no guarda).
+// app. El correo de entrega sale de la columna perfiles.correo (v2.3); si
+// el perfil de la BD no trae correo, el JSON operativo
+// datos/perfil-fiscal-jmcrew.json funciona como respaldo: FUSIONA sus
+// datos en los huecos del perfil de la BD, nunca lo sustituye.
 function resolverPerfil(db, ticket) {
   let base = null;
-  const deFila = (p) => ({ rfc: p.rfc, razon_social: p.nombre, cp: p.cp || '', regimen: p.regimen || '', uso_cfdi: p.uso_cfdi || '', correo: '' });
+  const deFila = (p) => ({ rfc: p.rfc, razon_social: p.nombre, cp: p.cp || '', regimen: p.regimen || '', uso_cfdi: p.uso_cfdi || '', correo: p.correo || '' });
   if (ticket.perfil_id) {
     const p = db.get('SELECT * FROM perfiles WHERE id = ?', [ticket.perfil_id]);
     if (p) base = deFila(p);
@@ -249,8 +250,8 @@ function asegurarPerfilTicket(db, ticket) {
     if (j.rfc) {
       perfil = porRfc(j.rfc);
       if (!perfil) {
-        const r = db.run('INSERT INTO perfiles (nombre, rfc, cp, regimen, uso_cfdi, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-          [j.razon_social || 'JM Crew', String(j.rfc).toUpperCase(), j.codigo_postal_fiscal || '', j.regimen_fiscal || '', j.uso_cfdi_habitual || '', new Date().toISOString()]);
+        const r = db.run('INSERT INTO perfiles (nombre, rfc, cp, regimen, uso_cfdi, correo, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          [j.razon_social || 'JM Crew', String(j.rfc).toUpperCase(), j.codigo_postal_fiscal || '', j.regimen_fiscal || '', j.uso_cfdi_habitual || '', j.correo_entrega_facturas || '', new Date().toISOString()]);
         perfil = db.get('SELECT * FROM perfiles WHERE id = ?', [r.lastInsertRowid]);
       }
     }

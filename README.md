@@ -1,4 +1,4 @@
-# Facturador de Tickets — v2.2 (motor automático: la app factura sola; orientación automática + memoria segura)
+# Facturador de Tickets — v2.3 (motor automático: la app factura sola; correo de entrega en el perfil fiscal)
 
 App web personal de Jan, multiusuario (cada quien con su usuario y
 contraseña; Jan pidió «dos usuarios aunque sea»), para facturar los tickets
@@ -61,6 +61,23 @@ exportar), Chromium arranca con flags de bajo consumo
 Tesseract. Si el preproceso falla, el motor cae a leer la foto original,
 como antes: el preproceso nunca puede tumbar el servicio. Detalle en
 «Motor automático v2.2» y resultados en «Pruebas v2.2».
+
+**Corrección v2.3 (2026-12-30): el correo de entrega vive en el perfil
+fiscal.** En producción el motor v2.2 ya leía el ticket completo, pero
+bloqueó con «Falta el correo de entrega en el perfil fiscal»: el correo
+solo salía del JSON operativo (`datos/perfil-fiscal-jmcrew.json`) y la
+tabla `perfiles` no tenía dónde guardarlo (`resolverPerfil` devolvía
+`correo: ''` para perfiles de la BD). La v2.3 agrega la columna
+**`correo`** a la tabla `perfiles` (en el `CREATE TABLE` y con migración
+`ALTER TABLE` en `server.js`), el formulario de perfiles trae el campo
+**«Correo para recibir facturas»** (crear/editar) y la tarjeta del perfil
+lo muestra; los endpoints de perfiles lo guardan y lo devuelven.
+`resolverPerfil` en `motor.js` ahora toma el correo de `perfiles.correo`
+y, si el perfil de la BD no lo trae, usa el
+`correo_entrega_facturas` del JSON operativo como **respaldo fusionado**
+(rellena solo los huecos, nunca sustituye los datos del perfil de la
+BD). El perfil que el motor crea desde el JSON (`asegurarPerfilTicket`)
+también persiste el correo en la BD. Resultados en «Pruebas v2.3».
 
 **Corrección v1.2 (queja real de Jan, 2026-12-30):** crear un ticket pedía
 capturar a mano comercio, folio, fecha y monto — eso era hacerlo él mismo y
@@ -241,8 +258,9 @@ OCR disponible, playwright-core/Chromium encontrados y contadores.
 - **Perfil fiscal activo**: el del ticket; si no trae, el único perfil de
   la app; si no hay ninguno, el motor crea el perfil desde el JSON
   operativo `datos/perfil-fiscal-jmcrew.json` y liga el ticket a él. El
-  **correo de entrega** sale de ese JSON (`correo_entrega_facturas` — el
-  de Jessica), porque la tabla de perfiles no guarda correo. Régimen y
+  **correo de entrega** sale de la columna `perfiles.correo` (v2.3); si
+  el perfil de la BD no trae correo, se fusiona como respaldo el
+  `correo_entrega_facturas` del JSON operativo (el de Jessica). Régimen y
   Uso CFDI se traducen a código (p. ej. «Régimen Simplificado de
   Confianza» → `626`, «G03 - Gastos en general» → `G03`).
 - **Portales como módulos**: `portales/index.js` resuelve el módulo por la
@@ -357,6 +375,34 @@ apt install libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
   suelta sigue existiendo. En esta máquina de desarrollo **tesseract NO
   está instalado** (verificado): sin él, el motor bloquea cada ticket con
   el motivo de OCR, como debe ser.
+
+## Pruebas v2.3 — correo de entrega en el perfil fiscal (2026-12-30, local; SIN despliegue)
+
+- **Sintaxis**: `node --check` de `server.js`, `motor.js` y
+  `public/app.js` OK.
+- **API con DATA_DIR desechable** (puerto 3231): setup + login de un
+  usuario de prueba; `POST /api/perfiles` con `correo` devuelve el
+  perfil con `"correo":"facturas@prueba.example"` y `GET /api/perfiles`
+  lo confirma persistido; `PUT /api/perfiles/1` cambiando solo el correo
+  → `"correo":"nuevo@prueba.example"`, confirmado en un segundo `GET`.
+  Un segundo perfil creado sin correo queda con `"correo":""`.
+- **Resolver del motor** (`resolverPerfil` llamado directo contra esa
+  misma BD): ticket ligado al perfil 1 (con correo en BD) →
+  `correo: "nuevo@prueba.example"` — el correo de la BD manda y el JSON
+  operativo **no** lo pisa; ticket ligado al perfil 2 (sin correo en BD)
+  → `correo: "jmer@jmcrew.com.mx"` fusionado desde el JSON, con RFC,
+  razón social y CP tomados de la BD (fusión, no sustitución).
+- **Migración**: BD creada con el esquema viejo (tabla `perfiles` sin
+  `correo`) + renglón existente; al arrancar la app, `PRAGMA
+  table_info(perfiles)` muestra la columna `correo` agregada y el
+  renglón viejo intacto (`correo: null`).
+- **Regresión**: `GET /` → 200, `GET /app.js` → 200, el HTML servido
+  contiene el campo «Correo para recibir facturas» y `app.js` lo
+  referencia; `GET /api/motor/estado` con sesión responde el estado del
+  motor; `GET /api/perfiles` sin sesión → 401.
+- **Pendiente en el servidor** (no probado aquí): desplegar la v2.3 y
+  confirmar en producción que el ticket de prueba ya no bloquea por
+  falta de correo.
 
 ## Pruebas v2.2 — orientación automática y memoria segura (2026-12-30, local; SIN despliegue)
 
