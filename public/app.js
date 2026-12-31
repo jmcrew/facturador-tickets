@@ -213,26 +213,9 @@ $('btn-nuevo').addEventListener('click', () => {
 // dispositivo (input con capture="environment") y «Subir archivo» abre el
 // selector de archivos/galería (input sin capture). Ambas rutas alimentan
 // la MISMA vista previa y el mismo fotoBase64 que se envía al guardar.
-// Efecto de obturador con el logo de JM Crew (pedido de Jan): al regresar
-// de la cámara o elegir el archivo, los 4 pedazos del logo entran como las
-// hojas del obturador cerrándose (~1 s), se juntan al centro y FORMAN el
-// logo completo; pausa breve; los pedazos se separan (el obturador se
-// abre) y el logo desaparece. SIN flash. Es solo visual (pointer-events:
-// none): la lectura de la foto y la vista previa siguen en paralelo.
-function dispararObturador() {
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  const o = $('obturador');
-  if (!o) return;
-  o.classList.remove('oculto', 'activo');
-  void o.offsetWidth; // reinicia la animación si ya estaba corriendo
-  o.classList.add('activo');
-  clearTimeout(o._temporizador);
-  o._temporizador = setTimeout(() => { o.classList.remove('activo'); o.classList.add('oculto'); }, 1050);
-}
 async function alElegirFoto(e) {
   const f = e.target.files[0];
   if (!f) return; // si cancela, se conserva la foto ya elegida (si había)
-  dispararObturador();
   fotoBase64 = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(f); });
   const prev = $('ticket-foto-preview');
   prev.src = fotoBase64;
