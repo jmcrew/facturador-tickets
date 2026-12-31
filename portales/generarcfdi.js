@@ -272,4 +272,4 @@ async function facturar({ url, datos, perfil, log = () => {} }) {
   }
 }
 
-module.exports = { facturar, localizarCampos, navegadorDisponible, errorPortal };
+module.exports = { facturar, localizarCampos, navegadorDisponible, errorPortal, cargarPlaywright, rutaChromium };
