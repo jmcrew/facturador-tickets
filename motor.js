@@ -1,6 +1,10 @@
-// Motor automático de facturación (v2.1: lectura reforzada — la foto se
-// preprocesa en Chromium a varias variantes y 3 bandas horizontales y el
-// OCR corre sobre todas, concatenando los textos; al arrancar, los
+// Motor automático de facturación (v2.2: ORIENTACIÓN primero — se
+// generan las 4 rotaciones de la foto a tamaño contenido, Tesseract
+// corre en cada una y se elige la de mejor puntaje de legibilidad; las
+// variantes y bandas de la v2.1 corren después SOLO sobre la imagen ya
+// orientada, generadas de una en una y con lado mayor máx. 1800 px, con
+// el navegador cerrado antes del OCR — memoria segura en el Droplet de
+// 1 GB sin swap. v2.1: lectura reforzada multipasada; al arrancar, los
 // tickets bloqueados por lectura/OCR se reintentan una vez).
 // Decisión de Jan (2026-12-30): la app factura SOLA en cuanto se sube la
 // foto del ticket, sin que nadie avise a nadie, y rápido (minutos, no
@@ -27,7 +31,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
-const { extraerDatosTicket } = require('./extraccion');
+const { extraerDatosTicket, puntuarTexto } = require('./extraccion');
 const { resolverModulo } = require('./portales');
 const generarcfdi = require('./portales/generarcfdi');
 
@@ -66,38 +70,87 @@ async function ocrFoto(rutaAbs, psm = 6) {
   });
 }
 
-// Lectura completa de un ticket (v2.1): la foto se preprocesa con Chromium
-// (preprocesar.js) a variantes —original, grises+contraste ampliada,
-// binarizada adaptativa— y a 3 bandas horizontales con traslape (los
-// tickets son largos y por bandas cada zona se lee en grande). Tesseract
-// corre sobre todas (PSM 6, y PSM 11 sobre la variante B) y los textos se
-// CONCATENAN: la extracción trabaja sobre el texto unido y aprovecha lo
-// que se haya leído en cualquier pasada. Si el preproceso no está
-// disponible (sin Chromium), se cae a leer la foto original en dos PSM.
-async function ocrTicket(rutaFoto, log = () => {}) {
+// Lectura completa de un ticket (v2.2). Orden del pipeline:
+//   0. ORIENTACIÓN: se generan las 4 rotaciones de la foto (0/90/180/270°,
+//      lado mayor máx. 1600 px — preprocesar.js) y Tesseract (PSM 6) corre
+//      en cada una; gana el texto con mejor puntaje de legibilidad
+//      (puntuarTexto: campos extraídos + palabras del catálogo +
+//      proporción de palabras con vocales). Diagnóstico de producción: la
+//      foto del ticket de prueba venía GIRADA (EXIF sin aplicar) y
+//      Tesseract devolvía solo ruido; el navegador la mostraba bien. Si
+//      la foto ya venía derecha, la rotación 0 gana sola.
+//   1. VARIANTES sobre la imagen YA orientada (si ganó 0°, la foto
+//      original a resolución completa; si no, la rotación corregida):
+//      las variantes y bandas de la v2.1, generadas de una en una con
+//      lado mayor máx. 1800 px. El navegador se cierra al generarlas,
+//      ANTES de cualquier pasada de Tesseract (memoria: el Droplet es de
+//      1 GB sin swap y la v2.1 ya sufrió un OOM).
+//   2. OCR multipasada sobre las variantes en orden de prioridad
+//      (bandas inferior y superior en grises → foto completa en grises →
+//      binarizadas) y textos CONCATENADOS: la extracción aprovecha lo
+//      leído en cualquier pasada.
+// Cualquier fallo del preproceso cae a leer la foto original, como antes:
+// el preproceso nunca puede tumbar el servicio.
+async function ocrTicket(rutaFoto, opciones = {}) {
+  const log = typeof opciones === 'function' ? opciones : (opciones.log || (() => {}));
+  const comercios = (opciones && opciones.comercios) || [];
   const ok = await tesseractDisponible();
   if (!ok) {
     const e = new Error('OCR no disponible en el servidor: falta instalar tesseract-ocr y tesseract-ocr-spa en el servidor.');
     e.codigo = 'OCR_NO_DISPONIBLE';
     throw e;
   }
-  const { generarVariantes, limpiarVariantes } = require('./preprocesar');
-  let gen = null;
-  try {
-    gen = await generarVariantes(rutaFoto);
-  } catch (e) {
-    log('motor: preproceso de la foto no disponible (' + String((e && e.message) || e).slice(0, 140) + '); se lee la foto original.');
-  }
+  const { generarVariantes, generarRotaciones, limpiarVariantes } = require('./preprocesar');
   const textos = [];
-  if (gen) {
+  let rutaBase = rutaFoto;
+  let genRot = null;
+  let genVar = null;
+  try {
+    // --- 0. Orientación ---
     try {
+      genRot = await generarRotaciones(rutaFoto);
+    } catch (e) {
+      log('motor: no se pudieron generar las rotaciones de la foto (' + String((e && e.message) || e).slice(0, 140) + '); se sigue con la foto tal cual.');
+    }
+    if (genRot) {
+      log(`motor: rotaciones generadas y navegador cerrado (foto ${genRot.ancho}x${genRot.alto}); eligiendo orientación con Tesseract.`);
+      let mejor = null;
+      for (const r of genRot.rotaciones) {
+        let texto = '';
+        try { texto = await ocrFoto(r.ruta, 6); } catch (e) {
+          log(`motor: OCR de la rotación ${r.grados}° falló: ` + String((e && e.message) || e).slice(0, 120));
+        }
+        const p = puntuarTexto(texto, comercios);
+        log(`motor: rotación ${r.grados}° → puntaje ${p.puntaje} (comercio ${p.campos.comercio ? 'sí' : 'no'}, folio ${p.campos.folio ? 'sí' : 'no'}, fecha ${p.campos.fecha ? 'sí' : 'no'}, total ${p.campos.monto ? 'sí' : 'no'}, palabras con vocal ${Math.round(p.proporcion * 100)} %).`);
+        if (!mejor || p.puntaje > mejor.p.puntaje) mejor = { r, p, texto };
+      }
+      if (mejor) {
+        log(`motor: orientación elegida: ${mejor.r.grados}° (puntaje ${mejor.p.puntaje}).`);
+        if (mejor.texto && mejor.texto.trim()) textos.push(mejor.texto);
+        if (mejor.r.grados !== 0) rutaBase = mejor.r.ruta;
+      }
+    }
+
+    // --- 1. Variantes sobre la imagen ya orientada ---
+    try {
+      genVar = await generarVariantes(rutaBase);
+    } catch (e) {
+      log('motor: preproceso de variantes no disponible (' + String((e && e.message) || e).slice(0, 140) + '); se lee la imagen base.');
+    }
+    if (genVar) {
+      log(`motor: variantes generadas y navegador cerrado: ${genVar.variantes.map((v) => `${v.clave} ${v.ancho}x${v.alto}`).join(', ')}. Corre Tesseract.`);
+      // Prioridad v2.2: bandas inferior y superior en grises → foto
+      // completa en grises (B, PSM 6 y 11) → banda centro → binarizadas
+      // → original.
       const plan = [
-        ['A', 6], ['B', 6], ['B', 11], ['C', 6],
-        ['BANDA_SUPERIOR', 6], ['BANDA_CENTRO', 6], ['BANDA_INFERIOR', 6],
-        ['BANDA_SUPERIOR_BIN', 6], ['BANDA_CENTRO_BIN', 6], ['BANDA_INFERIOR_BIN', 6],
+        ['BANDA_INFERIOR', 6], ['BANDA_SUPERIOR', 6],
+        ['B', 6], ['B', 11], ['BANDA_CENTRO', 6],
+        ['C', 6],
+        ['BANDA_SUPERIOR_BIN', 6], ['BANDA_INFERIOR_BIN', 6], ['BANDA_CENTRO_BIN', 6],
+        ['A', 6],
       ];
       for (const [clave, psm] of plan) {
-        const v = gen.variantes.find((x) => x.clave === clave);
+        const v = genVar.variantes.find((x) => x.clave === clave);
         if (!v) continue;
         try {
           const t = await ocrFoto(v.ruta, psm);
@@ -106,14 +159,19 @@ async function ocrTicket(rutaFoto, log = () => {}) {
           log(`motor: OCR de la variante ${clave} (PSM ${psm}) falló: ` + String((e && e.message) || e).slice(0, 120));
         }
       }
-      log(`motor: lectura multipasada lista (${textos.length} textos unidos, foto ${gen.ancho}x${gen.alto}).`);
-    } finally {
-      limpiarVariantes(gen);
+      log(`motor: lectura multipasada lista (${textos.length} textos unidos).`);
     }
+  } finally {
+    if (genVar) limpiarVariantes(genVar);
+    if (genRot) limpiarVariantes(genRot);
   }
   if (!textos.length) {
-    textos.push(await ocrFoto(rutaFoto, 6));
-    try { textos.push(await ocrFoto(rutaFoto, 11)); } catch (e) { /* con la pasada 6 basta */ }
+    textos.push(await ocrFoto(rutaBase, 6));
+    if (rutaBase !== rutaFoto) {
+      try { textos.push(await ocrFoto(rutaFoto, 6)); } catch (e) { /* con la base basta */ }
+    } else {
+      try { textos.push(await ocrFoto(rutaFoto, 11)); } catch (e) { /* con la pasada 6 basta */ }
+    }
   }
   return textos.filter(Boolean).join('\n');
 }
@@ -255,8 +313,9 @@ function iniciarMotor(ctx) {
         if (!rutaFoto || !fs.existsSync(rutaFoto)) {
           return bloquear(actual.id, 'El ticket no tiene foto guardada: no hay nada que leer.');
         }
-        const texto = await ocrTicket(rutaFoto, log);
-        const datos = extraerDatosTicket(texto, db.all('SELECT * FROM comercios ORDER BY nombre'));
+        const comercios = db.all('SELECT * FROM comercios ORDER BY nombre');
+        const texto = await ocrTicket(rutaFoto, { log, comercios });
+        const datos = extraerDatosTicket(texto, comercios);
         const sets = [], vals = [];
         if (datos.comercio) { sets.push('comercio_id = ?', 'comercio_nombre = ?'); vals.push(datos.comercio.id, datos.comercio.nombre); }
         if (datos.folio) { sets.push('folio = ?'); vals.push(datos.folio); }
@@ -360,4 +419,4 @@ function iniciarMotor(ctx) {
   return { estado: () => estado, detener: () => clearInterval(timer), procesarTicket };
 }
 
-module.exports = { iniciarMotor, resolverPerfil, tesseractDisponible, ocrTicket, navegadorDisponible: generarcfdi.navegadorDisponible };
+module.exports = { iniciarMotor, resolverPerfil, tesseractDisponible, ocrTicket, ocrFoto, navegadorDisponible: generarcfdi.navegadorDisponible };

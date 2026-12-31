@@ -1,4 +1,4 @@
-# Facturador de Tickets — v2.1 (motor automático: la app factura sola; lectura reforzada)
+# Facturador de Tickets — v2.2 (motor automático: la app factura sola; orientación automática + memoria segura)
 
 App web personal de Jan, multiusuario (cada quien con su usuario y
 contraseña; Jan pidió «dos usuarios aunque sea»), para facturar los tickets
@@ -35,6 +35,32 @@ hosts/rutas del catálogo y palabras clave largas; folio, total y fecha se
 quedan estrictos). Y al arrancar, el motor **reintenta una vez** los
 tickets bloqueados por motivos de lectura/OCR. Detalle en «Motor
 automático v2.1» y resultados en «Pruebas v2.1».
+
+**Corrección v2.2 (2026-12-30): orientación automática y memoria
+segura.** Dos diagnósticos reales de producción (Droplet de 1 GB de RAM,
+**sin swap**): (1) el preproceso v2.1 reventaba Chromium por memoria —
+canvas de 2400×3200 con las 9 variantes vivas a la vez; el OOM killer
+mató el servicio una vez—; (2) Tesseract directo sobre la foto del
+ticket de prueba devolvía **solo ruido, sin una sola palabra legible**,
+en PSM 6 y 11: patrón clásico de foto **girada** (la orientación EXIF no
+aplicada; el navegador la muestra bien porque sí la respeta, pero
+Tesseract lee los píxeles crudos de lado). La v2.2 pone la
+**orientación primero**: se generan las 4 rotaciones de la foto (0°,
+90°, 180°, 270°) a tamaño contenido (lado mayor máx. **1600 px**),
+Tesseract (PSM 6) corre en cada una y se elige el texto con mejor
+**puntaje de legibilidad** (`puntuarTexto` en `extraccion.js`: campos
+extraídos + aciertos de palabras del catálogo + proporción de palabras
+con vocales); todo el pipeline de variantes y bandas corre después
+**solo sobre la rotación ganadora ya corregida** (si la foto ya venía
+derecha, la rotación 0 gana sola). Y todo con memoria acotada:
+**ninguna imagen pasa de 1800 px de lado**, las variantes se generan
+**de una en una** (un solo canvas vivo por llamada, liberado al
+exportar), Chromium arranca con flags de bajo consumo
+(`--single-process --no-zygote --disable-gpu --disable-dev-shm-usage
+--no-sandbox`) y se **cierra antes** de que corra cualquier pasada de
+Tesseract. Si el preproceso falla, el motor cae a leer la foto original,
+como antes: el preproceso nunca puede tumbar el servicio. Detalle en
+«Motor automático v2.2» y resultados en «Pruebas v2.2».
 
 **Corrección v1.2 (queja real de Jan, 2026-12-30):** crear un ticket pedía
 capturar a mano comercio, folio, fecha y monto — eso era hacerlo él mismo y
@@ -131,10 +157,11 @@ Detalles de la API para el procesamiento (motor v2.0 y respaldo manual):
   se reconstruye sin esos `NOT NULL` y con la columna `datos_estado`,
   conservando todos los tickets (los viejos quedan como `leido`).
 
-### Motor automático v2.0 (construido) + lectura reforzada v2.1
+### Motor automático v2.0 (construido) + lectura reforzada v2.1 + orientación y memoria segura v2.2
 
-Archivos: `motor.js` (worker), `preprocesar.js` (variantes y bandas de la
-foto, v2.1), `extraccion.js` (OCR → datos, funciones
+Archivos: `motor.js` (worker), `preprocesar.js` (rotaciones, variantes y
+bandas de la foto; v2.2: orientación primero y topes de memoria),
+`extraccion.js` (OCR → datos y puntaje de legibilidad, funciones
 puras probadas por separado), `portales/index.js` (registro de portales) y
 `portales/generarcfdi.js` (primer portal automatizado). El motor arranca
 con el servidor (si falla al arrancar, la app sigue funcionando sin él) y
@@ -155,23 +182,46 @@ OCR disponible, playwright-core/Chromium encontrados y contadores.
   automatizado, captcha, rechazo del portal, sin foto) NO se reintentan
   solos. El arranque lo anuncia en el log («N ticket(s) bloqueado(s) por
   lectura regresan a la cola para reintentarse»).
-- **OCR multipasada (v2.1)**: antes de Tesseract, la foto se preprocesa
-  con el Chromium headless del propio motor (`preprocesar.js`, canvas):
-  **A** original; **B** grises + contraste, ampliada hasta 2x; **C**
-  binarizada con umbral adaptativo de bloque grueso; **3 bandas
-  horizontales con traslape** del ticket completo (superior 0–40 %,
-  centro 30–70 %, inferior 60–100 % del alto; grises + contraste, 2x) y
-  las mismas 3 bandas **binarizadas de bloque fino** (`_BIN`: media local
-  en bloques de ~1/60 del ancho — sigue los bordes de la sombra dura que
-  parte el papel; en pruebas fue la única versión que leyó bien la fecha
-  bajo la sombra). Tesseract (binario del sistema, `spa+eng`) corre sobre
-  las 9 imágenes —PSM 6 en todas y PSM 11 además en B— y los textos se
-  **concatenan**: la extracción aprovecha lo leído en cualquier pasada.
-  Si el preproceso no está disponible (sin Chromium), se lee la foto
-  original en PSM 6 y 11. Si el binario `tesseract` no existe, el ticket
-  queda `bloqueado` con el motivo exacto «OCR no disponible en el
-  servidor: falta instalar tesseract-ocr y tesseract-ocr-spa en el
-  servidor».
+- **OCR con orientación automática (v2.2)**: el pipeline de lectura
+  (`motor.ocrTicket`) corre en este orden:
+  0. **Orientación**: `preprocesar.js` genera las **4 rotaciones** de la
+     foto (0°, 90°, 180°, 270°) a lado mayor máx. **1600 px** y
+     Tesseract (PSM 6) corre en cada una; gana el texto con mejor
+     **puntaje de legibilidad** (`extraccion.puntuarTexto`: comercio
+     200, folio/fecha/total 100 c/u, aciertos de palabras del catálogo
+     20 c/u con tope 6, y hasta 100 por la proporción de palabras con
+     vocales — el ruido de una foto girada no saca campos ni palabras
+     del catálogo). Si la foto ya venía derecha, gana la rotación 0.
+     El motor lo deja en el log («rotación N° → puntaje X», «orientación
+     elegida: N°»).
+  1. **Variantes sobre la imagen ya orientada** (si ganó 0°, la foto
+     original a resolución completa; si no, la rotación corregida):
+     **A** original; **B** grises + contraste, ampliada hasta 2x; **C**
+     binarizada con umbral adaptativo de bloque grueso; **3 bandas
+     horizontales con traslape** del ticket completo (superior 0–40 %,
+     centro 30–70 %, inferior 60–100 % del alto; grises + contraste, 2x)
+     y las mismas 3 bandas **binarizadas de bloque fino** (`_BIN`: media
+     local en bloques de ~1/60 del ancho — sigue los bordes de la sombra
+     dura que parte el papel; en pruebas fue la única versión que leyó
+     bien la fecha bajo la sombra).
+  2. **OCR multipasada**: Tesseract (binario del sistema, `spa+eng`)
+     corre sobre las variantes en orden de prioridad —rotación ganadora
+     → bandas inferior y superior en grises → foto completa en grises
+     (B en PSM 6 y 11) → banda centro → binarizadas → original— y los
+     textos se **concatenan**: la extracción aprovecha lo leído en
+     cualquier pasada.
+  **Memoria segura (v2.2)**: ninguna imagen generada pasa de **1800 px**
+  de lado (rotaciones: 1600); las variantes se generan **de una en una**
+  (un canvas vivo por llamada, liberado al exportar — la v2.1 las tenía
+  todas vivas a 2400×3200 y el OOM killer mató el servicio en el Droplet
+  de 1 GB sin swap); Chromium arranca con `--single-process --no-zygote
+  --disable-gpu --disable-dev-shm-usage --no-sandbox` y se **cierra
+  antes** de cualquier pasada de Tesseract (el OCR trabaja sobre los PNG
+  ya escritos en disco). Si el preproceso no está disponible (sin
+  Chromium), se lee la foto original en PSM 6 y 11. Si el binario
+  `tesseract` no existe, el ticket queda `bloqueado` con el motivo
+  exacto «OCR no disponible en el servidor: falta instalar
+  tesseract-ocr y tesseract-ocr-spa en el servidor».
 - **Extracción** (`extraccion.js`): identifica el comercio primero por la
   **URL del portal impresa en el ticket** (host + ruta, tolerante a
   espacios y símbolos del OCR) y luego por palabras clave del catálogo;
@@ -246,7 +296,11 @@ apt install libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
 
 - **La calidad de la foto manda**: con la foto real del ticket de San
   Cosme (arrugada, con la sombra de la mano partiendo la fecha), el OCR
-  crudo de una sola pasada solo leyó el comercio. La v2.1 (multipasada
+  crudo de una sola pasada solo leyó el comercio. La **orientación** ya
+  no es un límite: desde la v2.2 el motor prueba las 4 rotaciones y se
+  queda con la legible (una foto girada, que en producción devolvía solo
+  ruido, se corrige sola); lo que sigue mandando es el enfoque, la luz y
+  que el papel salga completo y lo más plano posible. La v2.1 (multipasada
   con bandas) recupera además folio y sucursal con el OCR local de
   pruebas (Tesseract.js/WASM); la fecha y el total de **esa** foto no se
   lograron con WASM —el año se pierde tras la sombra y la línea del total
@@ -303,6 +357,71 @@ apt install libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
   suelta sigue existiendo. En esta máquina de desarrollo **tesseract NO
   está instalado** (verificado): sin él, el motor bloquea cada ticket con
   el motivo de OCR, como debe ser.
+
+## Pruebas v2.2 — orientación automática y memoria segura (2026-12-30, local; SIN despliegue)
+
+Banco de pruebas con OCR **real** vía shim (Tesseract.js/WASM spa+eng,
+con los idiomas de los paquetes npm `@tesseract.js-data`, porque esta
+máquina no tiene el binario apt) y Chromium headless local. La foto de
+las pruebas es la **real** del ticket de San Cosme (1200×1600).
+
+- **(a) Selector de orientación con la foto GIRADA 90°**: copia de la
+  foto real girada 90° (píxeles de lado, como el ticket de prueba de
+  producción). Puntajes por rotación (PSM 6): **0° → 78** (1,169
+  caracteres de ruido, **ningún campo**: reproduce tal cual el síntoma
+  de producción), **90° → 534** (comercio ✓, folio ✓, fecha ✓),
+  180° → 82, 270° → 68. **Ganadora: 90°, la corrección correcta.** La
+  rotación ganadora, revisada a ojo, es la foto derecha y legible, y la
+  extracción sobre su texto saca **comercio San Cosme Orgánico, folio
+  115815, fecha 2026-12-17, sucursal 3**. Con la foto original (derecha),
+  la rotación **0° gana sola** con 639 (los 4 campos en una sola pasada)
+  contra 83/75/82 de las demás.
+- **(a2) Pipeline completo `motor.ocrTicket` sobre la foto girada**
+  (OCR real, sin shim limpio): el motor eligió 90° solo, generó las
+  variantes sobre la imagen ya corregida, unió 11 textos (8,810
+  caracteres, 126 s bajo WASM) y la extracción del texto unido dio
+  **comercio ✓, folio 115815 ✓, fecha 2026-12-17 ✓, sucursal 3 ✓**;
+  el **total** de esta foto no salió en ninguna pasada WASM (la línea
+  del total, bajo la arruga, sigue siendo el dato más débil de ESTA
+  foto; con el shim de transcripción fiel el ciclo completo sí lo lee:
+  ver (c)). En el servidor el OCR es el Tesseract nativo 5.3.4, más
+  fuerte que el WASM local.
+- **(b) Topes de tamaño y navegador cerrado**: dimensiones verificadas
+  desde el **encabezado PNG real** de cada archivo generado — las 4
+  rotaciones con lado mayor ≤ **1600** (1200×1600 / 1600×1200) y las 9
+  variantes con lado mayor ≤ **1800** (A 1200×1600; B y C 1350×1800;
+  bandas 1800×960 ×6). En la v2.1, B y C salían a **2400×3200** y las
+  bandas a 2400×1280: esa era la memoria que reventaba. El conteo de
+  procesos Chromium (playwright) regresó a la línea base (0) tras
+  `generarRotaciones` y tras `generarVariantes`: **el navegador se
+  cierra antes de cualquier pasada de Tesseract**, y el log del motor
+  lo deja en orden («rotaciones generadas y navegador cerrado…» →
+  puntajes → «variantes generadas y navegador cerrado… Corre
+  Tesseract.»).
+- **(c) Regresión del ciclo completo**: con el shim de regresión
+  (transcripción fiel) y el portal espejo de siempre, la app + motor
+  v2.2 marcaron el ticket **facturado** con los valores exactos (folio
+  115815, sucursal «3», total 261.00, fecha 2026-12-17, régimen 626,
+  uso G03, CP 52919, correo de Jessica) y el UUID real
+  0CB1ADB9-4E47-4B3A-92DA-BEB3D4CB945A; el log muestra la fase de
+  orientación corriendo antes que las variantes. 12/12 verificaciones.
+  Repetida tras el endurecimiento de `identificarComercio` (abajo):
+  mismo resultado.
+- **Endurecimiento cazado en estas pruebas** (`extraccion.js`): con el
+  texto de UNA sola pasada de la foto derecha, el comercio salía
+  **Liverpool**: su ruta de portal es «INICIO» (6 caracteres) y la
+  ventana «INICO» del ruido casaba a distancia 1 en la pasada tolerante
+  de rutas, antes de llegar a «SANCOSMEORGANICO» (que también estaba en
+  el texto). Corrección: la pasada tolerante de rutas solo acepta
+  rutas de **≥ 8 caracteres** y, si varias casan, gana la **más larga**;
+  las rutas cortas siguen identificando por la pasada exacta. Verificado
+  sobre los textos reales guardados: comercio correcto en ambas fotos
+  (derecha y girada), el ruido puro sigue sin inventar comercio y el
+  caso ruidoso de la v2.1 («sancosmeorgamco») sigue casando.
+- **Pendiente en el servidor** (no probado aquí): desplegar la v2.2 y
+  correr el ticket de prueba que quedó en la cola — debe leerse con la
+  orientación corregida por el motor solo. El OOM no debería repetirse
+  con los topes nuevos, pero la confirmación es del servidor real.
 
 ## Pruebas v2.1 — lectura reforzada (2026-12-30, local; SIN despliegue)
 

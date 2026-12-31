@@ -1,7 +1,8 @@
 // Extracción de datos de un ticket a partir del texto OCR (v2.1: la
 // identificación del comercio tolera ruido de OCR — confusiones típicas y
 // distancia de edición corta en hosts/rutas/palabras largas; folio, total
-// y fecha siguen estrictos).
+// y fecha siguen estrictos. v2.2: `puntuarTexto` califica la legibilidad
+// de un texto OCR para que el motor elija la orientación de la foto).
 // Funciones puras, sin dependencias: reciben el texto que devolvió Tesseract
 // y el catálogo de comercios de la app, y devuelven lo que se pudo leer con
 // confianza. Lo que no se puede leer NO se inventa: queda en `faltantes` y el
@@ -152,9 +153,21 @@ function identificarComercio(textoNorm, comercios) {
       };
     } catch (e) { return null; }
   }).filter(Boolean);
+  // v2.2: solo rutas LARGAS (≥ 8) entran a la comparación tolerante, y si
+  // varias casan gana la más larga (la más específica). Una ruta corta y
+  // genérica —«INICIO», la del portal de Liverpool— casa por azar a
+  // distancia 1 en el ruido de un ticket completo («INICO» en la sopa de
+  // letras de la foto real de San Cosme) y le robaba el comercio a la
+  // ruta correcta «SANCOSMEORGANICO», que también estaba en el texto.
+  // Las rutas cortas siguen identificando por la pasada exacta de arriba
+  // cuando el OCR las lee limpias.
+  let mejorRuta = null;
   for (const i of infoUrl) {
-    if (i.ruta && contieneAproximado(pegadoConf, i.ruta, tolerancia(i.ruta.length))) return i.c;
+    if (i.ruta && i.ruta.length >= 8 && contieneAproximado(pegadoConf, i.ruta, tolerancia(i.ruta.length))) {
+      if (!mejorRuta || i.ruta.length > mejorRuta.ruta.length) mejorRuta = i;
+    }
   }
+  if (mejorRuta) return mejorRuta.c;
   for (const i of infoUrl) {
     if (!i.host) continue;
     const mismoHost = infoUrl.filter((x) => x.host === i.host);
@@ -270,6 +283,64 @@ function extraerSucursal(t) {
   return m ? m[1] : null;
 }
 
+// --- Puntaje de legibilidad (v2.2) ----------------------------------------
+// Califica qué tan legible es un texto OCR de un ticket. Lo usa el motor
+// para elegir la ORIENTACIÓN correcta de la foto: corre Tesseract sobre
+// las 4 rotaciones y se queda con el texto de mayor puntaje. Un texto de
+// una foto girada sale con ruido (palabras sin vocales, ningún campo
+// reconocible); el de la foto derecha saca campos y palabras del catálogo.
+//   - campos extraídos (extraerDatosTicket): comercio 200, folio/fecha/
+//     total 100 c/u — la señal más fuerte;
+//   - aciertos de palabras del catálogo (palabras clave, palabras del
+//     nombre y la ruta del portal impresa): 20 c/u, tope 6;
+//   - proporción de palabras "reales" (tokens de 2+ caracteres que traen
+//     al menos una vocal): hasta 100 — el ruido de OCR produce muchos
+//     tokens sin vocales.
+function puntuarTexto(textoCrudo, comercios) {
+  const t = normalizar(textoCrudo);
+  const datos = extraerDatosTicket(textoCrudo, comercios);
+  const campos = {
+    comercio: !!datos.comercio,
+    folio: !!datos.folio,
+    fecha: !!datos.fecha_compra,
+    monto: datos.monto !== null && datos.monto !== undefined,
+  };
+  let puntaje = 0;
+  if (campos.comercio) puntaje += 200;
+  if (campos.folio) puntaje += 100;
+  if (campos.fecha) puntaje += 100;
+  if (campos.monto) puntaje += 100;
+
+  let aciertos = 0;
+  const contadas = new Set();
+  const peg = pegar(t);
+  for (const c of comercios || []) {
+    const claves = PALABRAS_CLAVE[c.nombre] || palabrasDeNombre(c.nombre);
+    for (const k of claves) {
+      if (k.length >= 4 && !contadas.has(k) && t.includes(k)) { aciertos++; contadas.add(k); }
+    }
+    if (c.url) {
+      try {
+        const ruta = new URL(c.url).pathname.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (ruta.length >= 6 && peg.includes(ruta)) aciertos++;
+      } catch (e) { /* URL inválida en el catálogo: se ignora */ }
+    }
+  }
+  puntaje += Math.min(aciertos, 6) * 20;
+
+  const palabras = t.split(/[^A-ZÑ0-9]+/).filter((w) => w.length >= 2);
+  let reales = 0;
+  for (const w of palabras) if (/[AEIOU]/.test(w)) reales++;
+  const proporcion = palabras.length ? reales / palabras.length : 0;
+  puntaje += Math.round(proporcion * 100);
+
+  return {
+    puntaje, campos, aciertos,
+    palabras: palabras.length, palabras_reales: reales,
+    proporcion: Math.round(proporcion * 100) / 100,
+  };
+}
+
 // Función principal. `comercios` = filas del catálogo de la app.
 function extraerDatosTicket(textoCrudo, comercios) {
   const t = normalizar(textoCrudo);
@@ -295,4 +366,4 @@ function extraerDatosTicket(textoCrudo, comercios) {
   };
 }
 
-module.exports = { extraerDatosTicket, normalizar, identificarComercio, extraerFecha, extraerFolio, extraerTotal, extraerSucursal, normalizarConfusiones, distanciaEdicion, contieneAproximado, tolerancia };
+module.exports = { extraerDatosTicket, normalizar, identificarComercio, extraerFecha, extraerFolio, extraerTotal, extraerSucursal, normalizarConfusiones, distanciaEdicion, contieneAproximado, tolerancia, puntuarTexto };
