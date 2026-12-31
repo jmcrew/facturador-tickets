@@ -304,6 +304,7 @@ function renderPerfiles() {
     <div class="dato"><span>Código postal</span><b>${esc(p.cp || '')}</b></div>
     <div class="dato"><span>Régimen</span><b>${esc(p.regimen || '')}</b></div>
     <div class="dato"><span>Uso de CFDI</span><b>${esc(p.uso_cfdi || '')}</b></div>
+    <div class="dato"><span>Correo para facturas</span><b>${esc(p.correo || '')}</b></div>
     <div class="acciones"><button onclick="editarPerfil(${p.id})">Editar</button><button onclick="borrarPerfil(${p.id})">Borrar</button></div>
   </div>`).join('') : '<div class="card">Todavía no hay perfiles. Captura el primero en el formulario.</div>';
 }
@@ -311,13 +312,14 @@ window.editarPerfil = (id) => {
   const p = perfiles.find((x) => x.id === id);
   $('perfil-id').value = p.id; $('perfil-nombre').value = p.nombre; $('perfil-rfc').value = p.rfc;
   $('perfil-cp').value = p.cp || ''; $('perfil-regimen').value = p.regimen || ''; $('perfil-uso').value = p.uso_cfdi || '';
+  $('perfil-correo').value = p.correo || '';
   $('perfil-cancelar').classList.remove('oculto');
 };
 window.borrarPerfil = async (id) => { if (!confirm('¿Borrar este perfil fiscal?')) return; await api('/api/perfiles/' + id, { method: 'DELETE' }); perfiles = await api('/api/perfiles'); renderPerfiles(); };
 $('perfil-cancelar').addEventListener('click', () => { $('form-perfil').reset(); $('perfil-id').value = ''; $('perfil-cancelar').classList.add('oculto'); });
 $('form-perfil').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const datos = { nombre: $('perfil-nombre').value, rfc: $('perfil-rfc').value, cp: $('perfil-cp').value, regimen: $('perfil-regimen').value, uso_cfdi: $('perfil-uso').value };
+  const datos = { nombre: $('perfil-nombre').value, rfc: $('perfil-rfc').value, cp: $('perfil-cp').value, regimen: $('perfil-regimen').value, uso_cfdi: $('perfil-uso').value, correo: $('perfil-correo').value };
   const id = $('perfil-id').value;
   if (id) await api('/api/perfiles/' + id, { method: 'PUT', body: JSON.stringify(datos) });
   else await api('/api/perfiles', { method: 'POST', body: JSON.stringify(datos) });
